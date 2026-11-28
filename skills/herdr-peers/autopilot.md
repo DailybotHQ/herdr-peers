@@ -409,15 +409,20 @@ its **pending plans**. A plan is pending when all of these hold:
   abandoned, not pending: it is not reported and never acted on.
 
 **Known repositories** are the repositories the machine's listed agents
-work in, plus the ones that machine's report saw in the last **30 days** —
-so a repository whose last agent closed is still looked at. The report
-keeps them in one small private file in the machine's own herdr-peers state
-root (`known-repos.json`, `0600`, written as a new file moved into place,
-never read or written through a symlink): canonical repository paths and
-the time each was last seen, at most 128, the oldest dropped first. A file
-that is not this user's private regular file of that exact shape is ignored
-and replaced: the report then knows only the repositories of the agents
-listed now. It names paths of that machine only and never leaves it.
+work in, plus the ones remembered from the last **30 days** — so a
+repository whose last agent closed is still looked at. They are remembered
+in one small private file in the herdr-peers state root
+(`known-repos.json`, `0600`, written as a new file moved into place, never
+read or written through a symlink): canonical repository paths and the time
+each was last seen, at most 128, the oldest dropped first. **Only the
+daemon's own pass, on the daemon's own machine, writes it** (never in a dry
+run). The report is otherwise read-only: run as `herdr-peers plans`, or for
+a daemon on another machine, it reads the file when it is there and writes
+nothing — so on a machine no daemon runs on, the known repositories are the
+ones of the agents listed now. A file that is not this user's private
+regular file (one link, unreadable to group and others) of that exact shape
+is ignored, and replaced by the daemon's next pass. It names paths of that
+machine only and never leaves it.
 
 The scan only reads, and it is bounded: at most 256 entries of one
 repository's plans directory are looked at and at most 64 pending plans are
@@ -1374,8 +1379,10 @@ an adoption.
   plan nobody claimed is pending (§5.5): shown, and taken up only with
   `--adopt`.
 - A pending plan is found only in a repository the machine's report knows:
-  one an agent listed by Herdr works in now, or worked in during the last
-  30 days while a daemon was collecting reports. A plan unchanged for 14
+  one an agent listed by Herdr works in now, or — on the machine the daemon
+  runs on — worked in during the last 30 days while the daemon ran. On
+  another machine a repository whose last agent closed is not looked at. A
+  plan unchanged for 14
   days is not reported. An orphan is launched for only on the daemon's own
   machine; a launch under way lives in the daemon's memory, so after a
   daemon restart it is not finished — the agent stays in the workspace
@@ -1407,7 +1414,7 @@ an adoption.
 | An agent shows no account on the map | it was not started through `ak`, its machine's kit has no `ak ps`, or `ak` is not on the `PATH` of a non-interactive shell there | start agents with `ak <kind> @profile`; `herdr-peers plans` on that machine shows what its report read |
 | An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is still working (the handoff starts when its turn ends) or shows a dialog, a login or your draft; it is on another machine, excluded or out of scope; the kit did not verify the session's process or names another CLI than the agent in the pane; the pane had a handoff, or was launched by one, in the last 24 hours; the hourly launch cap (shared with revives) is reached; or the marks file cannot be trusted (`why=marks_untrusted`: then no local pane is nudged either — remove `handoff-marks.json`); a launch log was refused (`why=launch_log`: `handoff-log.json`, `handoff-marks.json` or `revive-log.json` in the state directory is not this user's private regular file, or is malformed — remove it) | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
 | `start --loop --adopt` refuses to start | `ak` is missing or older than 1.3.0, or `--loop` is not given (`--adopt` is fail-closed) | install or upgrade coding-agents-kit, or start without `--adopt` (pending plans are still shown) |
-| A pending plan is not on the map | a lead record names it (it is a led plan); it is completed or unreadable; its state has not changed for 14 days; its repository is not one the machine's report knows (no listed agent works there and none did in the last 30 days); it is reached through a symlink that leaves the repository; or the machine's report is older than the plan | `herdr-peers plans` on that machine shows what its report read |
+| A pending plan is not on the map | a lead record names it (it is a led plan); it is completed or unreadable; its state has not changed for 14 days; its repository is not one the machine's report knows (no listed agent works there, and — on the daemon's machine — none did in the last 30 days while the daemon ran); it is reached through a symlink that leaves the repository; or the machine's report is older than the plan | `herdr-peers plans` on that machine shows what its report read |
 | A pending plan is not taken up | no `--adopt`; it is blocked, not begun, not approved (or edited or amended since), tracked by git, or unchanged for 24 hours with no agent at a limit; another plan of its checkout changed more recently; two or more agents are in its checkout, or its one agent is working, excluded, out of scope, on another plan, or shows a dialog, a login or your draft; it was already asked at this progress state; for a launch: it is on another machine, an agent was in the checkout in the last 15 minutes, a limit resets within 30 minutes, the plan had a launch in the last 6 hours or two in all, the hourly launch cap (shared with revives and handoffs) is reached, or a launch log was refused (`why=launch_log`) | `fleet ui` shows the plan and the agents of its checkout; `autopilot logs` shows `plan_adopt_left` and `adopt_failed` with `why=` |
 | The brain is retired at once | its account's profile defaults to a mode that skips approvals (auto, bypass, accept edits), or its agent did not come up within two minutes | `autopilot status` (its brain line) or `autopilot logs` names why (`why=permission_mode`, the excluded `@profile`, or `why=start_timeout`); change that profile's default, or exclude it with `--brain-kinds` |
 | A queued plan does not start | it waits for its `after` plan or another plan of its repository; or `queue_blocked` named why: not approved (or edited or amended since), no lead, its lead works elsewhere, on another machine, in a directory this machine cannot see, or on another plan, it already began, or it is a `launch` item; in a sequential queue the items after it wait too | fix what the reason names; the daemon reads the queue again on the next report |

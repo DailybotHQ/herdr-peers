@@ -11,6 +11,23 @@ changes bumped the minor version).
 
 ### Added
 
+- **Pending plans in the machine report.** `herdr-peers plans --json` and
+  the report the daemon collects from every machine carry a new `pending`
+  list (`plans-v1`, additive): the plans of the repositories the machine
+  knows whose state is open or blocked, changed in the last 14 days, that
+  no lead record names — each with its progress, current task, the time its
+  state last changed, whether it is `approved` against its live contract
+  and plan digest, whether it `began`, whether git `tracked` it, the panes
+  working in its checkout and its detail. The scan only reads and is
+  bounded (256 entries per repository, 64 pending plans per report, the
+  most recently changed first); nothing reached through a symlink that
+  leaves the repository is read; one repository that cannot be read never
+  fails the report; `valid_report` refuses a malformed list. Known
+  repositories are the ones the listed agents work in plus, on the daemon's
+  machine, the ones its pass saw in the last 30 days, kept in
+  `known-repos.json` (`0600`, at most 128) in the state root: only the
+  daemon's own pass writes it, `herdr-peers plans` and a report run for
+  another machine's daemon stay read-only. Nothing acts on the list yet.
 - **Accounts and usage on the map.** When a machine has coding-agents-kit
   and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
   it once — one fixed command, no input, 10 seconds, at most 256 KiB, the

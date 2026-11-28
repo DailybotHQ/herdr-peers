@@ -6,7 +6,12 @@ helper imports it for `herdr-peers plans`; the autopilot daemon sends this
 very file on standard input to `python3 -` on another machine, so that
 machine needs no herdr-peers installed and no particular version.
 
-It writes nothing of its own but the daemon's map, when one is handed to it.
+It writes nothing of its own but the daemon's map, when one is handed to it,
+and — only when the daemon's own pass asks for it on the daemon's machine —
+the small file of repositories it has seen (`known-repos.json`). Run as
+`herdr-peers plans`, or for a daemon on another machine, it writes neither.
+It also lists the pending plans of the repositories it knows: plans that are
+not finished and that no lead record names.
 It reads the lead records and delegation logs under the state root, each
 plan's `state.json`, the git top level and branch of the working
 directories it is given, and — when coding-agents-kit is there — the answer
@@ -21,6 +26,7 @@ checks, never executed, and a file it cannot trust is reported as
 report says `unknown` — never an empty list, which would mean "no plans".
 """
 import base64
+import calendar
 import hashlib
 import json
 import os
@@ -63,6 +69,19 @@ AK_TIMEOUT = 10                   # seconds `ak ps --json` may take
 MAX_AK_BYTES = 256 * 1024         # a longer answer is refused whole
 MAX_SESSIONS = 512
 MAX_AGE_S = 10 ** 9
+# Pending plans: not finished, named by no lead record, in a known repository.
+PENDING_WINDOW = 14 * 86400        # a plan unchanged for longer is abandoned, not pending
+KNOWN_REPO_WINDOW = 30 * 86400     # a repository whose agents closed is still known this long
+MAX_KNOWN_REPOS = 128
+MAX_KNOWN_BYTES = 256 * 1024
+KNOWN_REPOS_FILE = 'known-repos.json'
+KNOWN_REPOS_SCHEMA = 'herdr-peers/known-repos-v1'
+MAX_PENDING_ENTRIES = 256          # entries of one repository's plans directory looked at
+MAX_PENDING = 64                   # pending plans in one report
+MAX_TRACKED_BYTES = 256 * 1024     # a longer `git ls-files` answer counts every plan as tracked
+PENDING_KEYS = frozenset(('plan', 'repo_root', 'plan_dir', 'class', 'blocker_class', 'progress',
+                          'state_updated_at', 'tasks_done', 'tasks_total', 'current_task',
+                          'approved', 'began', 'tracked', 'panes', 'detail'))
 
 MACHINE_RE = r'(?:local|[A-Za-z0-9][A-Za-z0-9._-]{0,63})'
 PANE_RE = r'[A-Za-z0-9]{1,32}:[A-Za-z0-9]{1,32}'
@@ -1124,6 +1143,8 @@ def valid_report(doc):
             return False
         if not valid_account(agent.get('account')):   # absent in an older report
             return False
+    if 'pending' in doc and not valid_pending(doc['pending']):   # absent in an older report
+        return False
     return True
 
 
@@ -1428,17 +1449,312 @@ def check_queue_leads(queue, plans, panes, git):
                 break
 
 
-def report(panes=None, root=None, now=None, servers=None, profiles=True):
+def stamp_of(seconds):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(seconds))
+
+
+def seconds_of(stamp):
+    """Epoch seconds of a `...Z` stamp to the second, or None."""
+    if not isinstance(stamp, str) or not TS_RE.fullmatch(stamp):
+        return None
+    try:
+        return calendar.timegm(time.strptime(stamp[:19], '%Y-%m-%dT%H:%M:%S'))
+    except (ValueError, OverflowError):
+        return None
+
+
+def read_known_repos(root, now=None):
+    """{canonical repository path: last seen (epoch seconds)} from
+    <root>/known-repos.json, without the entries older than 30 days. {} when
+    there is no file or it is not one this report trusts: this user's regular
+    file with one link, unreadable to group and others, opened without
+    following a symlink, bounded, of the exact shape."""
+    return _known_repos_file(root, now)[0]
+
+
+def _known_repos_file(root, now=None):
+    """(repositories, as_stored): `as_stored` is False when the file is
+    missing, not trusted, or holds entries that have expired — the daemon's
+    pass then writes it again."""
+    now = time.time() if now is None else now
+    path = os.path.join(root, KNOWN_REPOS_FILE)
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    except OSError:
+        return {}, False
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_KNOWN_BYTES or info.st_nlink != 1 \
+                or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return {}, False
+        data = b''
+        while len(data) <= MAX_KNOWN_BYTES:
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return {}, False
+    finally:
+        os.close(fd)
+    try:
+        doc = json.loads(data.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return {}, False
+    if not isinstance(doc, dict) or set(doc) != {'schema', 'repos'} \
+            or doc['schema'] != KNOWN_REPOS_SCHEMA or not isinstance(doc['repos'], list) \
+            or len(doc['repos']) > MAX_KNOWN_REPOS:
+        return {}, False
+    out = {}
+    for item in doc['repos']:
+        if not isinstance(item, dict) or set(item) != {'path', 'seen_at'} \
+                or clean_path(item['path']) is None or item['path'] in out:
+            return {}, False
+        seen = seconds_of(item['seen_at'])
+        if seen is None:
+            return {}, False
+        if now - KNOWN_REPO_WINDOW <= seen <= now + 86400:
+            out[item['path']] = seen
+    return out, len(out) == len(doc['repos'])
+
+
+def store_known_repos(root, repos):
+    """Write {path: last seen} as <root>/known-repos.json: a new 0600 file
+    moved into place, never through a symlink, the 128 most recently seen.
+    True when written."""
+    kept = sorted(repos.items(), key=lambda kv: (-kv[1], kv[0]))[:MAX_KNOWN_REPOS]
+    doc = {'schema': KNOWN_REPOS_SCHEMA,
+           'repos': [{'path': path, 'seen_at': stamp_of(seen)} for path, seen in sorted(kept)]}
+    data = json.dumps(doc, sort_keys=True).encode('utf-8')
+    if len(data) > MAX_KNOWN_BYTES:
+        return False
+    path = os.path.join(root, KNOWN_REPOS_FILE)
+    tmp = '%s.%d.tmp' % (path, os.getpid())
+    try:
+        os.makedirs(root, 0o700, exist_ok=True)
+        if os.path.islink(path):
+            os.unlink(path)   # a link is never written through: it is replaced
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
+        try:
+            left = data
+            while left:
+                left = left[os.write(fd, left):]
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def known_repos(root, tops, now=None, remember=False):
+    """The repositories whose plans directories the report looks at: the ones
+    the listed agents work in now (`tops`), then the ones the file remembers
+    from the last 30 days. With `remember` — the daemon's own pass on its own
+    machine — the file is brought up to date; otherwise nothing is written."""
+    now = time.time() if now is None else now
+    current = []
+    for top in tops:
+        try:
+            real = os.path.realpath(top) if clean_path(top) else None
+        except OSError:
+            real = None
+        if real and clean_path(real) and real not in current:
+            current.append(real)
+    remembered, as_stored = _known_repos_file(root, now)
+    if remember:
+        merged = dict(remembered)
+        # Seen now; a stamp is refreshed only once an hour so an idle fleet rewrites nothing.
+        changed = not as_stored
+        for real in current:
+            if now - merged.get(real, 0) >= 3600:
+                merged[real] = int(now)
+                changed = True
+        if changed:
+            store_known_repos(root, merged)
+        remembered = merged
+    older = sorted((p for p in remembered if p not in current), key=lambda p: (-remembered[p], p))
+    return (current + older)[:MAX_KNOWN_REPOS]
+
+
+def tracked_plans(base):
+    """The names of the plan directories of `base` that hold a file git
+    tracks, or None when git cannot say (then every plan counts as tracked)."""
+    out = run_bounded(['git', '-C', base, 'ls-files', '-z', '--', '/'.join(('.dwp', 'plans'))],
+                      GIT_TIMEOUT, MAX_TRACKED_BYTES)
+    if out is None:
+        return None
+    names = set()
+    for raw in out.split(b'\0'):
+        parts = raw.decode('utf-8', 'replace').split('/')
+        if len(parts) >= 4 and parts[0] == '.dwp' and parts[1] == 'plans':
+            names.add(parts[2])
+    return names
+
+
+def pending_in(base, led, panes_by_top, git, now):
+    """The pending plans of one repository: plan directories whose state is
+    open or blocked, changed in the last 14 days, that no lead record names.
+    Read only, bounded, and nothing reached through a symlink that leaves
+    the repository."""
+    plans_dir = inside(base, '.dwp', 'plans')
+    if not plans_dir or not os.path.isdir(plans_dir) or git.lookup(base)[0] is None \
+            or os.path.realpath(git.lookup(base)[0]) != base:
+        return []
+    names = []
+    with os.scandir(plans_dir) as entries:
+        for count, entry in enumerate(entries):
+            if count >= MAX_PENDING_ENTRIES:
+                break
+            if PLAN_RE.fullmatch(entry.name) and '/' not in entry.name \
+                    and entry.is_dir(follow_symlinks=False):
+                names.append(entry.name)
+    found, tracked = [], False
+    for name in sorted(names):
+        if (base, name) in led or (None, name) in led:
+            continue
+        path = plan_state_path(base, name)
+        if not path:
+            continue
+        try:
+            changed = os.stat(path).st_mtime
+        except OSError:
+            continue
+        if changed < now - PENDING_WINDOW:
+            continue
+        state = load_json(path, MAX_STATE_BYTES)
+        cls, block_class, progress = classify(state)
+        if cls not in ('open', 'blocked'):
+            continue
+        if tracked is False:
+            tracked = tracked_plans(base)   # asked once per repository, and only when a plan is pending
+        plan_dir = os.path.dirname(path)
+        done, total, current = task_progress(state)
+        found.append({
+            'plan': name, 'repo_root': base, 'plan_dir': plan_dir, 'class': cls,
+            'blocker_class': block_class, 'progress': progress,
+            'state_updated_at': stamp_of(changed), 'tasks_done': done, 'tasks_total': total,
+            'current_task': current, 'approved': plan_approved(plan_dir),
+            'began': plan_started(plan_dir, state),
+            'tracked': True if tracked is None else name in tracked,
+            'panes': sorted(panes_by_top.get(base, []))[:MAX_LIST],
+            'detail': plan_detail(state, plan_dir),
+        })
+    return found
+
+
+def pending_plans(root, plans, agents, git, now=None, remember=False):
+    """Every pending plan of the known repositories, the most recently
+    changed first, at most MAX_PENDING. One repository that cannot be read
+    never fails the report."""
+    now = time.time() if now is None else now
+    panes_by_top = {}
+    for agent in agents:
+        top = agent.get('repo_root')
+        if top:
+            try:
+                panes_by_top.setdefault(os.path.realpath(top), []).append(agent['pane'])
+            except OSError:
+                pass
+    # A led plan is §5.1's: by its resolved directory, else by its record's repository,
+    # else (a record that names no place) by its id anywhere.
+    led = set()
+    for plan in plans:
+        name = plan['plan'].rsplit('/', 1)[-1]
+        bases = []
+        if plan.get('plan_dir'):
+            bases.append(os.path.dirname(os.path.dirname(os.path.dirname(plan['plan_dir']))))
+        if plan.get('repo_root'):
+            bases.append(plan['repo_root'])
+        for base in bases:
+            try:
+                led.add((os.path.realpath(base), name))
+            except OSError:
+                pass
+        if not bases:
+            led.add((None, name))
+    found = []
+    for base in known_repos(root, [a.get('repo_root') for a in agents if a.get('repo_root')],
+                            now, remember):
+        try:
+            found.extend(pending_in(base, led, panes_by_top, git, now))
+        except Exception:   # noqa: BLE001 - one repository never fails the report
+            continue
+    found.sort(key=lambda p: (p['state_updated_at'], p['repo_root'], p['plan']), reverse=True)
+    return found[:MAX_PENDING]
+
+
+def valid_pending(items):
+    """True when `items` is a pending list as `pending_plans` builds it."""
+    if not isinstance(items, list) or len(items) > MAX_PENDING:
+        return False
+    seen = set()
+    for p in items:
+        if not isinstance(p, dict) or set(p) != PENDING_KEYS:
+            return False
+        if not isinstance(p['plan'], str) or not PLAN_RE.fullmatch(p['plan']) or '/' in p['plan']:
+            return False
+        if clean_path(p['repo_root']) is None or clean_path(p['plan_dir']) is None \
+                or p['plan_dir'] != os.path.join(p['repo_root'], '.dwp', 'plans', p['plan']):
+            return False
+        if (p['repo_root'], p['plan']) in seen:
+            return False
+        seen.add((p['repo_root'], p['plan']))
+        if p['class'] not in ('open', 'blocked'):
+            return False
+        if p['blocker_class'] is not None and not (isinstance(p['blocker_class'], str)
+                                                   and CLASS_RE.fullmatch(p['blocker_class'])):
+            return False
+        if not (isinstance(p['progress'], str) and re.fullmatch(r'[0-9a-f]{16}', p['progress'])):
+            return False
+        if not (isinstance(p['state_updated_at'], str) and TS_RE.fullmatch(p['state_updated_at'])):
+            return False
+        for key in ('tasks_done', 'tasks_total'):
+            value = p[key]
+            if value is not None and (not isinstance(value, int) or isinstance(value, bool)
+                                      or not 0 <= value <= 4096):
+                return False
+        if not valid_current(p['current_task']):
+            return False
+        if p['approved'] not in (True, False, None) or not isinstance(p['began'], bool) \
+                or not isinstance(p['tracked'], bool):
+            return False
+        panes = p['panes']
+        if not isinstance(panes, list) or len(panes) > MAX_LIST or not all(
+                isinstance(x, str) and re.fullmatch(PANE_RE, x) for x in panes):
+            return False
+        if not valid_detail(p['detail']):
+            return False
+    return True
+
+
+def valid_current(current):
+    return current is None or (
+        isinstance(current, dict) and set(current) == {'id', 'title'}
+        and (current['id'] is None or (isinstance(current['id'], str)
+                                       and TASK_ID_RE.fullmatch(current['id'])))
+        and (current['title'] is None or (isinstance(current['title'], str)
+                                          and clean_text(current['title']) == current['title'])))
+
+
+def report(panes=None, root=None, now=None, servers=None, profiles=True, remember=False):
     """The plans-v1 report of this machine. `panes` maps a pane id to its
     working directory, as Herdr lists them; it lets the report resolve each
     agent's repository and a plan kept in a linked worktree. With `profiles`
-    false — a report that leaves this machine — no account names its profile."""
+    false — a report that leaves this machine — no account names its profile.
+    With `remember` — only the daemon's own pass on its own machine — the
+    repositories seen are kept in known-repos.json; without it the report
+    reads that file when it is there and writes nothing."""
     root = root or state_root()
     panes = clean_panes(panes)
     git = Git()
     out = {'schema': SCHEMA, 'report_version': REPORT_VERSION,
            'generated_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)),
-           'state': 'ok', 'reason': None, 'plans': [], 'agents': [], 'queues': []}
+           'state': 'ok', 'reason': None, 'plans': [], 'agents': [], 'queues': [], 'pending': []}
     try:
         found = lead_records(root, servers)
     except OSError as exc:
@@ -1469,6 +1785,11 @@ def report(panes=None, root=None, now=None, servers=None, profiles=True):
             out['queues'].append(queue)
         elif qstate == 'invalid':
             out['queues'].append({'repo_root': base, 'parallel': False, 'items': [], 'invalid': True})
+    if out['state'] == 'ok':   # with unknown lead records a plan cannot be called unled
+        try:
+            out['pending'] = pending_plans(root, out['plans'], out['agents'], git, now, remember)
+        except Exception:   # noqa: BLE001 - the pending scan never fails the report
+            out['pending'] = []
     return out
 
 

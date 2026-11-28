@@ -3830,6 +3830,7 @@ class AutopilotIO(object):
         self.notify_queue = []
         self.saved = {}             # machine id -> {'label', 'target'} (enabled machines)
         self.report_source = None
+        self.remember_repos = False  # set by the daemon's own run: its local report keeps known-repos.json
         # A foreground autopilot runs in its own pane and never keys it. A
         # background one has no pane: the pane it was started from is an
         # ordinary agent pane, watched like any other.
@@ -3910,7 +3911,11 @@ class AutopilotIO(object):
         same module, sent on standard input over its saved SSH target."""
         fleet_report = load_fleet_report()
         if machine == 'local':
-            report = fleet_report.report(panes, servers=[os.path.basename(self.store.state_dir)])
+            # The daemon's own pass on its own machine: the one report that remembers the
+            # repositories it saw (never in a dry run, which writes nothing). `herdr-peers
+            # plans` and the report another machine runs for a daemon write nothing.
+            report = fleet_report.report(panes, servers=[os.path.basename(self.store.state_dir)],
+                                         remember=self.remember_repos)
             if fleet_text:
                 report['fleet'] = fleet_report.store_fleet(fleet_report.state_root(), fleet_text)
             return ('ok' if report['state'] == 'ok' else 'unknown'), report
@@ -5349,6 +5354,7 @@ def cmd_autopilot(args):
     io = AutopilotIO(store, me.get('pane_id'), me.get('terminal_id'), scope_from(args),
                      notify=notify, notify_keep=keep)
     io.skip_own = not args.detached
+    io.remember_repos = not args.dry_run
     lock_path, pid_path = autopilot_paths(store)
     _, opts_path = autopilot_files(store)
     # A bounded dry run sends nothing and keeps no state: it may run beside
