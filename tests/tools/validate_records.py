@@ -17,7 +17,7 @@ import sys
 KNOWN = {'$schema', '$id', 'title', 'description', 'type', 'required',
          'additionalProperties', 'properties', 'const', 'enum', 'pattern', 'items'}
 TYPES = {'string': str, 'object': dict, 'integer': int, 'null': type(None), 'array': list,
-         'boolean': bool}
+         'boolean': bool, 'number': (int, float)}
 
 
 def check_keywords(node, where):
@@ -38,7 +38,7 @@ def errors(value, schema, where):
         out.append('%s: %r not in %s' % (where, value, schema['enum']))
     if 'type' in schema:
         names = schema['type'] if isinstance(schema['type'], list) else [schema['type']]
-        if not any(isinstance(value, TYPES[n]) and not (n == 'integer' and isinstance(value, bool))
+        if not any(isinstance(value, TYPES[n]) and not (n in ('integer', 'number') and isinstance(value, bool))
                    for n in names):
             out.append('%s: type %s, wanted %s' % (where, type(value).__name__, names))
     if 'pattern' in schema and isinstance(value, str) and not re.search(schema['pattern'], value):

@@ -902,6 +902,8 @@ assert_eq "(scripted I/O ran to its end)" "ok" "$OUT"
 . "$ROOT/tests/scopes/queue.sh"
 # shellcheck source-path=SCRIPTDIR source=revive.sh
 . "$ROOT/tests/scopes/revive.sh"
+# shellcheck source-path=SCRIPTDIR source=accounts.sh
+. "$ROOT/tests/scopes/accounts.sh"
 unset HERDR_PEERS_AUTOPILOT_CONFIRM
 
 # A failed test never leaves a background autopilot behind.

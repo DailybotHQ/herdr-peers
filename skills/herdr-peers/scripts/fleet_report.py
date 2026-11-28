@@ -7,8 +7,10 @@ very file on standard input to `python3 -` on another machine, so that
 machine needs no herdr-peers installed and no particular version.
 
 It only reads: the lead records and delegation logs under the state root,
-each plan's `state.json`, and the git top level and branch of the working
-directories it is given. Everything it reads is data: parsed with strict
+each plan's `state.json`, the git top level and branch of the working
+directories it is given, and — when coding-agents-kit is there — the answer
+of `ak ps --json` (which account each agent runs on, and its cached usage).
+Everything it reads is data: parsed with strict
 checks, never executed, and a file it cannot trust is reported as
 `unreadable`, never guessed. When the state root itself cannot be read the
 report says `unknown` — never an empty list, which would mean "no plans".
@@ -18,6 +20,8 @@ import hashlib
 import json
 import os
 import re
+import select
+import shutil
 import stat
 import subprocess
 import sys
@@ -47,6 +51,12 @@ MAX_LIST = 32
 MAX_EPOCH = 10 ** 9
 GIT_TIMEOUT = 5
 OPEN_ASK_WINDOW = 2 * 3600   # an ask older than this was abandoned, not awaited
+SESSIONS_SCHEMA = 'sessions-v1'   # coding-agents-kit's `ak ps --json` (provisional until the kit ships it)
+AK_PS_ARGV = ('ps', '--json')     # the one command asked of `ak`, after its path: fixed
+AK_TIMEOUT = 10                   # seconds `ak ps --json` may take
+MAX_AK_BYTES = 256 * 1024         # a longer answer is refused whole
+MAX_SESSIONS = 512
+MAX_AGE_S = 10 ** 9
 
 MACHINE_RE = r'(?:local|[A-Za-z0-9][A-Za-z0-9._-]{0,63})'
 PANE_RE = r'[A-Za-z0-9]{1,32}:[A-Za-z0-9]{1,32}'
@@ -67,6 +77,13 @@ MAX_SIDE_BYTES = 256 * 1024  # PROGRESS.md, contract.json, manifest.json
 STATUS_KEYS = ('pending', 'in_progress', 'completed', 'blocked', 'skipped')
 TASK_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}')
 NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
+ACCOUNT_KIND_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')   # an agent kind or a provider
+PROFILE_RE = re.compile(r'@[A-Za-z0-9._-]{1,64}')
+ACCOUNT_TS_RE = re.compile(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|\+00:00)')
+POSTURES = ('ask', 'auto')
+VERDICTS = ('ok', 'low', 'critical', 'unknown')
+ACCOUNT_KEYS = ('kind', 'profile', 'provider', 'posture', 'verdict', 'headroom_pct', 'resets_at',
+                'age_s')
 
 
 def state_root():
@@ -623,6 +640,198 @@ def describe_plan(root, server, rec, panes, git, now=None, logs=None):
     }
 
 
+def find_ak():
+    """The path of coding-agents-kit's `ak`: on PATH, else `~/.local/bin/ak`
+    when that is an executable regular file (a report run over SSH has a
+    short PATH). None without one."""
+    found = shutil.which('ak')
+    if found:
+        return found
+    path = os.path.join(os.path.expanduser('~'), '.local', 'bin', 'ak')
+    try:
+        if stat.S_ISREG(os.stat(path).st_mode) and os.access(path, os.X_OK):
+            return path
+    except OSError:
+        pass
+    return None
+
+
+def run_bounded(argv, timeout, limit):
+    """The standard output of `argv` (no input, errors dropped) when it exits
+    0 within `timeout` seconds having printed at most `limit` bytes; else
+    None. Never more than `limit` bytes are kept, and the child is killed
+    when it is slow or prints too much."""
+    try:
+        proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, close_fds=True)
+    except (OSError, ValueError):
+        return None
+    chunks, size, ended = [], 0, False
+    deadline = time.monotonic() + timeout
+    try:
+        fd = proc.stdout.fileno()
+        while size <= limit:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([fd], [], [], left)[0]:
+                break
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                ended = True
+                break
+            chunks.append(chunk)
+            size += len(chunk)
+        if ended and size <= limit:
+            return b''.join(chunks) if proc.wait(max(0.1, deadline - time.monotonic())) == 0 else None
+        return None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    finally:
+        try:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(2)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+
+
+def account_stamp(value):
+    """(normalised `...Z` stamp to the second, the text it orders by) of an
+    ISO-8601 UTC time written with `Z` or `+00:00`, else None."""
+    match = ACCOUNT_TS_RE.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    return match.group(1) + 'Z', value[:-1] if value.endswith('Z') else value[:-6]
+
+
+def _number(value, low, high, whole=False):
+    if isinstance(value, bool) or not isinstance(value, int if whole else (int, float)):
+        return False
+    return low <= value <= high   # a NaN compares false: refused
+
+
+def session_account(session):
+    """(pane or None, order, account) of one `sessions-v1` session, or None
+    when anything this module reads in it is not what the contract allows.
+    Keys it does not read are ignored, so the kit can add fields."""
+    if not isinstance(session, dict):
+        return None
+    pane = session.get('herdr_pane')
+    if pane is not None and not (isinstance(pane, str) and re.fullmatch(PANE_RE, pane)):
+        return None
+    kind, provider, profile = session.get('kind'), session.get('provider'), session.get('profile')
+    if not (isinstance(kind, str) and ACCOUNT_KIND_RE.fullmatch(kind)):
+        return None
+    if provider is not None and not (isinstance(provider, str) and ACCOUNT_KIND_RE.fullmatch(provider)):
+        return None
+    if not (isinstance(profile, str) and PROFILE_RE.fullmatch(profile)):
+        return None
+    # A posture is compared as a string: an unhashable value must not raise.
+    if not isinstance(session.get('posture'), str) or session['posture'] not in POSTURES:
+        return None
+    started = account_stamp(session.get('started_at'))
+    if started is None:
+        return None
+    account = {'kind': kind, 'profile': profile, 'provider': provider, 'posture': session['posture'],
+               'verdict': None, 'headroom_pct': None, 'resets_at': None, 'age_s': None}
+    capacity = session.get('capacity')
+    if capacity is not None:
+        if not isinstance(capacity, dict):
+            return None
+        if not isinstance(capacity.get('verdict'), str) or capacity['verdict'] not in VERDICTS:
+            return None
+        headroom, resets = capacity.get('headroom_pct'), capacity.get('resets_at')
+        if headroom is not None and not _number(headroom, 0, 100):
+            return None
+        if resets is not None:
+            resets = account_stamp(resets)
+            if resets is None:
+                return None
+            resets = resets[0]
+        if not _number(capacity.get('age_s'), 0, MAX_AGE_S, whole=True):
+            return None
+        account.update(verdict=capacity['verdict'], headroom_pct=headroom, resets_at=resets,
+                       age_s=capacity['age_s'])
+    return pane, started[1], account
+
+
+def parse_sessions(data):
+    """{pane id: account} from the bytes `ak ps --json` printed. The answer is
+    data: it is checked whole before any of it is used, and one field out of
+    the contract refuses all of it ({}). A session with no Herdr pane is
+    skipped; of two sessions for one pane the later start wins."""
+    try:
+        doc = json.loads(data.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError, RecursionError, AttributeError):
+        return {}
+    if not isinstance(doc, dict) or not isinstance(doc.get('schema'), str) \
+            or doc['schema'] != SESSIONS_SCHEMA:
+        return {}
+    sessions = doc.get('sessions')
+    if not isinstance(sessions, list) or len(sessions) > MAX_SESSIONS:
+        return {}
+    best = {}
+    for session in sessions:
+        found = session_account(session)
+        if found is None:
+            return {}
+        pane, order, account = found
+        if pane is not None and (pane not in best or order >= best[pane][0]):
+            best[pane] = (order, account)
+    return dict((pane, item[1]) for pane, item in best.items())
+
+
+def accounts():
+    """{pane id: account} of this machine's agent sessions, as coding-agents-kit
+    reports them (`ak ps --json`, asked once). {} when the kit is missing,
+    older, slow, or answers anything but valid `sessions-v1`: an account is
+    then unknown, and the report is never failed by it."""
+    try:
+        ak = find_ak()
+        if not ak:
+            return {}
+        data = run_bounded([ak] + list(AK_PS_ARGV), AK_TIMEOUT, MAX_AK_BYTES)
+        return parse_sessions(data) if data is not None else {}
+    except Exception:   # the kit is optional: nothing about it may break the report
+        return {}
+
+
+def valid_account(account, strict=True):
+    """True for no account, or one as `session_account` builds it. The map
+    (`strict` false) may also carry no profile — the copy left on other
+    machines — and keys this version does not know."""
+    if account is None:
+        return True
+    if not isinstance(account, dict) or (strict and set(account) != set(ACCOUNT_KEYS)):
+        return False
+    kind, provider, profile = account.get('kind'), account.get('provider'), account.get('profile')
+    if not (isinstance(kind, str) and ACCOUNT_KIND_RE.fullmatch(kind)):
+        return False
+    if provider is not None and not (isinstance(provider, str) and ACCOUNT_KIND_RE.fullmatch(provider)):
+        return False
+    if profile is None:
+        if strict:
+            return False
+    elif not (isinstance(profile, str) and PROFILE_RE.fullmatch(profile)):
+        return False
+    if not isinstance(account.get('posture'), str) or account['posture'] not in POSTURES:
+        return False
+    verdict, headroom = account.get('verdict'), account.get('headroom_pct')
+    resets, age = account.get('resets_at'), account.get('age_s')
+    if verdict is None:   # no reading at all
+        return headroom is None and resets is None and age is None
+    if not isinstance(verdict, str) or verdict not in VERDICTS:
+        return False
+    if headroom is not None and not _number(headroom, 0, 100):
+        return False
+    if resets is not None and not (isinstance(resets, str) and TS_RE.fullmatch(resets)):
+        return False
+    return _number(age, 0, MAX_AGE_S, whole=True)
+
+
 def clean_panes(panes):
     """{pane id: working directory} with only well-formed entries."""
     out = {}
@@ -717,6 +926,8 @@ def valid_fleet(doc):
                 return False
             if not all(_str(a.get(k)) for k in ('kind', 'state', 'cwd', 'repo_root', 'branch',
                                                  'title', 'state_since')):
+                return False
+            if not valid_account(a.get('account'), strict=False):
                 return False
             roles = a.get('plans', [])
             if not isinstance(roles, list) or not all(
@@ -882,6 +1093,8 @@ def valid_report(doc):
             return False
         branch = agent.get('branch')
         if branch is not None and not (isinstance(branch, str) and BRANCH_RE.fullmatch(branch)):
+            return False
+        if not valid_account(agent.get('account')):   # absent in an older report
             return False
     return True
 
@@ -1205,9 +1418,11 @@ def report(panes=None, root=None, now=None, servers=None):
     logs = {}
     for server, rec in newest_per_plan(found):
         out['plans'].append(describe_plan(root, server, rec, panes, git, now, logs))
+    known = accounts() if panes else {}   # one `ak ps --json` per report; {} when the kit cannot say
     for pane in sorted(panes):
         top, branch = git.lookup(panes[pane])
-        out['agents'].append({'pane': pane, 'cwd': panes[pane], 'repo_root': top, 'branch': branch})
+        out['agents'].append({'pane': pane, 'cwd': panes[pane], 'repo_root': top, 'branch': branch,
+                              'account': known.get(pane)})
     # Each repository this machine knows (lead records, agents' directories) may keep a
     # queue of plans; the pack writes it, the daemon only reads it.
     roots = []
