@@ -9,6 +9,15 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Revive: the handover request names a command that exists.** With
+  `--revive`, a stalled plan's live lead was asked to run
+  `herdr-peers lead handover --plan P --to <pane>`, but `lead handover` takes
+  the new lead as its positional target and has no `--to`, so the command
+  failed as written (2.2.0–2.3.0). The prompt now says
+  `herdr-peers lead handover <pane> --plan P`.
+
 ## [2.3.0] - 2026-11-26
 
 Autopilot can come back by itself after a restart. The protocol and every
