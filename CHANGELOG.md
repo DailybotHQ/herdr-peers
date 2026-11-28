@@ -64,6 +64,30 @@ changes bumped the minor version).
   file and no lead record. A dry run and `--no-nudge` ask nobody.
   **Fail-closed:** `--adopt` needs coding-agents-kit 1.3.0 or later, or the
   daemon refuses to start (the kit launches the agent of an orphan plan).
+- **`--adopt`: an orphan pending plan gets one fresh agent.** On the
+  daemon's own machine, a plan that passes the same rules and whose
+  checkout has had no agent for 15 minutes (two observations that far
+  apart with its progress unchanged) — or whose agents are all at a usage
+  limit whose own banner resets more than 30 minutes away, and then also a
+  plan unchanged for more than 24 hours, within the 14 days — gets exactly
+  one `ak pick` in ask mode (the kind of the agents at their limit first,
+  else Claude), a lease (`--purpose adopt`) and a workspace `adopt <plan>`
+  whose shell starts in the plan's repository (pre-trusted for the new
+  account through the kit's `--trust-cwd`). Once the agent is up and the
+  plan, read again, is still pending and approved, it gets one fixed prompt
+  to claim the lead, accept a pending handoff packet through the plan tool
+  and resume the plan through its resume flow. Caps: one launch per plan
+  per 6 hours and two in all; two launches an hour across the fleet,
+  shared with revives and handoffs in every direction; every launch is
+  counted in a private log (`adopt-log.json`, `0600`) before it is made, so
+  a restart resets nothing, and a launch log that cannot be trusted
+  launches nothing — for revives and handoffs too. An agent not up in 3
+  minutes, a plan that changed before the brief, or a plan no lead record
+  names 10 minutes after it is given up: the lease is released and the
+  workspace the daemon created is closed, never another pane. A plan on
+  another machine is recorded, never launched for. Events
+  `plan_adopt_launched` and `adopt_failed` reach `--notify`. A dry run and
+  `--no-nudge` launch nothing.
 - **Accounts and usage on the map.** When a machine has coding-agents-kit
   and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
   it once — one fixed command, no input, 10 seconds, at most 256 KiB, the

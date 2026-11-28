@@ -1904,6 +1904,8 @@ HANDOFF_NAME_RE = re.compile(r'[A-Za-z0-9]{1,32}-[A-Za-z0-9]{1,32}-[0-9a-f]{16}\
 HANDOFF_MAX_BYTES = 32 * 1024
 HANDOFF_ADDR_RE = re.compile('local:' + PANE_RE)
 LAUNCH_LOG_BYTES = 65536           # a launch log read for a handoff is refused past this
+ADOPT_LOG = 'adopt-log.json'       # [time, '<plan id>@<digest of its repository path>'] of every adoption launch
+ADOPT_ENTRY_RE = re.compile(r'(?=.{1,160}$)[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{16}')
 HANDOFF_MARKS = 'handoff-marks.json'   # [time, 'handed:<old pane>' | 'launched:<new pane>'], same rules as the log
 HANDOFF_MARK_RE = re.compile('(handed|launched):(local:' + PANE_RE + ')')
 HANDOFF_PICK_MIN = 25              # the kit's default `low` threshold: a pick at or under it is refused
@@ -4182,9 +4184,10 @@ class AutopilotIO(object):
         if plan is not None:
             return [t for t, p in self.revive_launches() if p == plan]
         handoffs = read_launch_log(os.path.join(self.store.dir, HANDOFF_LOG), HANDOFF_ADDR_RE.fullmatch)
-        if handoffs is None:
+        adopts = read_launch_log(os.path.join(self.store.dir, ADOPT_LOG), ADOPT_ENTRY_RE.fullmatch)
+        if handoffs is None or adopts is None:
             return None   # the shared hourly cap cannot be counted: a revive waits
-        return [t for t, _name in self.revive_launches() + handoffs if now - t < 3600]
+        return [t for t, _name in self.revive_launches() + handoffs + adopts if now - t < 3600]
 
     def revive_note(self, when, plan=None):
         items = self.revive_launches() + [(float(when), plan if isinstance(plan, str) else '-')]
@@ -4205,9 +4208,55 @@ class AutopilotIO(object):
         handoffs = read_launch_log(os.path.join(self.store.dir, HANDOFF_LOG), HANDOFF_ADDR_RE.fullmatch)
         revives = read_launch_log(os.path.join(self.store.dir, REVIVE_LOG),
                                   lambda name: name == '-' or bool(PLAN_RE.fullmatch(name)))
-        if handoffs is None or revives is None:
+        adopts = read_launch_log(os.path.join(self.store.dir, ADOPT_LOG), ADOPT_ENTRY_RE.fullmatch)
+        if handoffs is None or revives is None or adopts is None:
             return None
-        return {'handoffs': handoffs, 'launches': [t for t, _plan in revives]}
+        # Revive and adoption launches: they share the hourly cap with handoffs.
+        return {'handoffs': handoffs, 'launches': [t for t, _name in revives + adopts]}
+
+    # -- adopt (autopilot --adopt) -----------------------------------------------
+    @staticmethod
+    def adopt_entry(plan, repo_root):
+        """How a launch for one pending plan is named in the private log: its id and
+        a digest of its repository's path (two repositories can hold one plan name)."""
+        digest = hashlib.sha256(repo_root.encode('utf-8', 'surrogateescape')).hexdigest()[:16]
+        return '%s@%s' % (plan, digest)
+
+    def adopt_ready(self, repo_root):
+        """Raise unless a launch in `repo_root` could be made at all: a canonical
+        existing directory. Checked before a launch is counted."""
+        return self.launch_directory(repo_root, 'the plan\'s repository')
+
+    def adopt_launch(self, plan, repo_root, kinds):
+        """One fresh agent for a pending plan nobody carries (autopilot.md §7d):
+        `ak pick` in ask mode, a lease that names its purpose, a workspace of the
+        daemon's own whose shell starts in the plan's repository."""
+        if not (isinstance(plan, str) and PLAN_RE.fullmatch(plan) and '/' not in plan):
+            raise Stop(EXIT_POLICY, 'not a plan id')
+        return self.agent_launch('adopt', 'adopt %s' % plan, repo_root, kinds, 'the plan\'s repository')
+
+    def adopt_history(self, plan, repo_root):
+        """(when this plan was launched for, every launch time of the adoption,
+        revive and handoff logs) read fail-closed; None when any of the three
+        exists but cannot be trusted, and then nothing is launched."""
+        adopts = read_launch_log(os.path.join(self.store.dir, ADOPT_LOG), ADOPT_ENTRY_RE.fullmatch)
+        handoffs = read_launch_log(os.path.join(self.store.dir, HANDOFF_LOG), HANDOFF_ADDR_RE.fullmatch)
+        revives = read_launch_log(os.path.join(self.store.dir, REVIVE_LOG),
+                                  lambda name: name == '-' or bool(PLAN_RE.fullmatch(name)))
+        if adopts is None or handoffs is None or revives is None \
+                or not (isinstance(plan, str) and isinstance(repo_root, str)):
+            return None
+        entry = self.adopt_entry(plan, repo_root)
+        return ([t for t, name in adopts if name == entry],
+                [t for t, _name in adopts + handoffs + revives])
+
+    def adopt_note(self, when, plan, repo_root):
+        """Count one adoption launch in the private log before it is made (the
+        launch log's own rules). False when it cannot be trusted or written."""
+        if not (isinstance(plan, str) and PLAN_RE.fullmatch(plan) and '/' not in plan
+                and isinstance(repo_root, str)):
+            return False
+        return self.launch_log_add(ADOPT_LOG, ADOPT_ENTRY_RE, when, self.adopt_entry(plan, repo_root))
 
     def handoff_note(self, when, addr):
         """Count one handoff launch in the private log before it is made: a new
@@ -5723,8 +5772,10 @@ def build_parser():
                     'finished and that no lead record names. The one idle agent of such a plan\'s checkout '
                     'is asked once to claim its lead and continue it (the plan must have begun, be approved '
                     'as it is now, not be tracked by git, not be blocked, and have changed in the last 24 '
-                    'hours). Your starting the daemon with it is the grant; without it pending plans are '
-                    'only shown')
+                    'hours); a plan on this machine with no agent left for 15 minutes, or whose agents are '
+                    'all at a usage limit resetting more than 30 minutes away, gets one fresh agent (ak, '
+                    'ask mode, the plan\'s repository) told to claim and resume it. Your starting the '
+                    'daemon with it is the grant; capped; without it pending plans are only shown')
     ap.add_argument('--loop', action='store_true',
                     help='also keep every open plan running: ask the idle lead of a plan that '
                     'is not finished to continue it, on every enabled machine')

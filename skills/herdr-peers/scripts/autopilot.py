@@ -163,6 +163,19 @@ ADOPT_ASK_TEXT = (
     "through the plan tool's resume flow to its end, respecting its gates and the authority already "
     "recorded in the plan. Never weaken a gate to pass it. If you were not executing it, say so in one "
     "line and do nothing.")
+ADOPT_RESUME_TEXT = (
+    "Plan %s in the repository at %s is not finished and no agent is left to carry it. Claim its lead with "
+    "`herdr-peers lead claim --plan %s`; if the plan holds a pending handoff packet, accept it for your own "
+    "pane through the plan tool's handoff-accept step; then resume the plan through the plan tool's resume "
+    "flow and carry it to its end, respecting its gates and the authority already recorded in the plan. "
+    "Never weaken a gate to pass it. If the plan cannot go on without something only the developer can "
+    "provide, record the blocker in the plan state and stop.")
+ADOPT_EMPTY = 900          # seconds a checkout must have had no agent before a fresh one is launched
+ADOPT_GAP = 900            # seconds between two looks at an empty checkout before the count starts over
+ADOPT_EVERY = 6 * 3600     # at most one launch per plan in this window
+MAX_ADOPTS = 2             # launches per plan in all; then only the human is told
+ADOPT_START = 180          # seconds the fresh agent has to come up
+ADOPT_CLAIM = 600          # seconds the plan has to be claimed after the brief
 ADOPT_RECENT = 24 * 3600   # a pending plan is acted on when its state changed this recently
 ADOPT_WINDOW = 14 * 86400  # or, with every agent of its checkout at a usage limit, within this window
 ADOPT_MIN_RESET = 1800     # a usage limit counts only when its reset is further away
@@ -1038,6 +1051,10 @@ class PlanLoop(object):
         self.adopt_told = set()     # ((machine, repo, plan), why) recorded once: a plan left for the human
         self.adopt_skip = {}        # (machine, repo, plan) -> (pane, its state sequence) a screen ruled out
         self.adopt_limits = {}      # address -> (when, seconds to reset) of a usage limit read for an adoption
+        self.adopts = {}            # (machine, repo, plan) -> the launch under way (memory only)
+        self.adopt_empty = {}       # (machine, repo, plan) -> (first seen with no agent, progress, last seen)
+        self.adopt_times = {}       # (machine, repo, plan) -> when this daemon launched for it
+        self.adopt_gone = {}        # address of a pane this daemon launched and released -> when
         self.refresh_jobs = []      # the refreshes running now (threads)
         if getattr(ap, 'handoff', False):
             # What an earlier daemon handed off or launched stays so across a restart
@@ -1078,6 +1095,8 @@ class PlanLoop(object):
         """True while an open, unstalled plan of this machine has a lead
         that is not working: the only case worth asking again soon."""
         states = dict((r['pane'], r.get('state')) for r in rows)
+        if any(k[0] == machine for k in getattr(self, 'adopts', ())):
+            return True   # an adoption launch is under way: its plan is read about once a minute
         for plan in (info.get('report') or {}).get('plans', []):
             memo = self.memos.get((machine, plan['plan']))
             if plan['class'] != 'open' or (memo and memo.situation):
@@ -1113,6 +1132,7 @@ class PlanLoop(object):
             info['at'], info['state'] = now, state
             if state == 'ok':
                 info['report'], info['report_at'] = report, now
+                info['seq'] = info.get('seq', 0) + 1   # a newer report than the one a decision first saw
             # Otherwise the last good report stays: unknown is not "no plans".
 
     # -- one pass ----------------------------------------------------------
@@ -1770,6 +1790,7 @@ class PlanLoop(object):
         """Panes a revive or a handoff under way has claimed: the agents the daemon
         launched for them, and a lead a revive is asking to hand over."""
         busy = set('local:%s' % h['pane'] for h in self.handoffs.values())
+        busy.update('local:%s' % r['pane'] for r in self.adopts.values())
         for (machine, _plan), memo in self.memos.items():
             if machine == 'local' and memo.revive is not None:
                 busy.add('local:%s' % memo.revive['pane'])
@@ -2058,7 +2079,7 @@ class PlanLoop(object):
             and HANDOFF_STAMP_RE.fullmatch(account['resets_at']) else None
         return resets is not None and resets - now > ADOPT_MIN_RESET
 
-    def adopt_refusal(self, plan, members, limited, now):
+    def adopt_refusal(self, plan, members, limited, now, recency=True):
         """Why a pending plan may not be acted on, or None: it must be open, begun,
         approved against its contract and plan digest as they are now, not tracked
         by git, and changed in the last 24 hours — or longer ago, within the 14
@@ -2074,8 +2095,8 @@ class PlanLoop(object):
         changed = parse_iso(plan.get('state_updated_at'))
         if changed is None or now - changed > ADOPT_WINDOW:
             return 'stale'
-        if now - changed > ADOPT_RECENT and not (members and len(limited) == len(members)):
-            return 'stale'
+        if recency and now - changed > ADOPT_RECENT and not (members and len(limited) == len(members)):
+            return 'stale'   # (judged at the launch; not again when its agent is briefed)
         return None
 
     def adopt_pass(self, machine, info, rows, by_pane, now, prompted):
@@ -2086,17 +2107,24 @@ class PlanLoop(object):
         agent claims and resumes by its own acts."""
         report = info['report']
         self.adopt_claimed(machine, report)
-        if not self.ap.nudge or info.get('state') != 'ok':
-            return   # --no-nudge; or a machine that did not answer this time is not acted on
         agents = dict((a['pane'], a) for a in report.get('agents') or [])
         lag = int(max(0.0, now - (info.get('report_at') or now)))
+        for key in [k for k in self.adopts if k[0] == machine]:
+            self.adopt_tick(key, info, rows, by_pane, agents, lag, now, prompted)
+        if not self.ap.nudge or info.get('state') != 'ok':
+            return   # --no-nudge; or a machine that did not answer this time is not acted on
         by_repo = {}
         for plan in report.get('pending') or []:
             if isinstance(plan.get('plan'), str) and ADOPT_PLAN_RE.fullmatch(plan['plan']) \
                     and isinstance(plan.get('repo_root'), str) and plan['repo_root'].startswith('/'):
                 by_repo.setdefault(plan['repo_root'], []).append(plan)
         for repo in sorted(by_repo):
-            members = self.adopt_members(by_repo[repo][0], rows, by_pane)
+            if any(k[0] == machine and k[1] == repo for k in self.adopts):
+                continue   # one plan per checkout at a time: a launch is under way there
+            for addr in [a for a, t in self.adopt_gone.items() if now - t > ADOPT_CLAIM]:
+                del self.adopt_gone[addr]
+            members = [p for p in self.adopt_members(by_repo[repo][0], rows, by_pane)
+                       if '%s:%s' % (machine, p) not in self.adopt_gone]
             limited = [p for p in members if self.adopt_limited(machine, p, by_pane, agents, lag, now)]
             ok = [p for p in by_repo[repo] if self.adopt_refusal(p, members, limited, now) is None]
             if not ok:
@@ -2108,10 +2136,14 @@ class PlanLoop(object):
     def adopt_consider(self, machine, info, plan, members, limited, by_pane, now, prompted):
         key = self.adopt_key(machine, plan)
         if len(members) == 1 and not limited:
+            self.adopt_empty.pop(key, None)
             self.adopt_ask(machine, info, plan, key, members[0], by_pane, now, prompted)
         elif len(members) >= 2 and len(limited) < len(members):
             # The daemon cannot tell whose plan it is: nobody is asked.
+            self.adopt_empty.pop(key, None)
             self.adopt_left(machine, plan, key, 'several_agents')
+        else:
+            self.adopt_orphan(machine, info, plan, key, members, by_pane, now)
 
     def adopt_ask(self, machine, info, plan, key, pane, by_pane, now, prompted):
         row = by_pane.get(pane)
@@ -2158,22 +2190,179 @@ class PlanLoop(object):
         self.ap.record('%s:-' % machine, None, Decision('leave', 'plan_adopt_left', why), 'left',
                        plan=plan['plan'])
 
+    def adopt_led(self, report, key):
+        """The led plan of `report` that is the pending plan `key` named, or None."""
+        for led in report.get('plans') or []:
+            if led['plan'].rsplit('/', 1)[-1] != key[2] or led.get('class') == 'unreadable':
+                continue
+            where = led.get('plan_dir')
+            if (isinstance(where, str) and where.startswith(key[1].rstrip('/') + '/')) \
+                    or led.get('repo_root') == key[1]:
+                return led
+        return None
+
     def adopt_claimed(self, machine, report):
         """A plan this daemon asked about that a lead record now names is a led plan:
         recorded and told once, and the loop carries it like any other."""
         for key in [k for k in self.adopt_asked if k[0] == machine]:
-            for led in report.get('plans') or []:
-                if led['plan'].rsplit('/', 1)[-1] != key[2] or led.get('class') == 'unreadable':
-                    continue
-                where = led.get('plan_dir')
-                root = led.get('repo_root')
-                if (isinstance(where, str) and where.startswith(key[1].rstrip('/') + '/')) or root == key[1]:
-                    del self.adopt_asked[key]
-                    lead = led.get('lead')
-                    self.ap.record('%s:%s' % (machine, local_pane(lead) or '-'), None,
-                                   Decision('leave', 'plan_adopted', 'claimed'), 'left', plan=led['plan'])
-                    self.adopt_event('plan_adopted', machine, led['plan'], lead, key[1])
-                    break
+            led = self.adopt_led(report, key)
+            if led is None:
+                continue
+            del self.adopt_asked[key]
+            if key in self.adopts:
+                continue   # the launch's own tick tells it
+            lead = led.get('lead')
+            self.ap.record('%s:%s' % (machine, local_pane(lead) or '-'), None,
+                           Decision('leave', 'plan_adopted', 'claimed'), 'left', plan=led['plan'])
+            self.adopt_event('plan_adopted', machine, led['plan'], lead, key[1])
+
+    def adopt_orphan(self, machine, info, plan, key, members, by_pane, now):
+        """Nobody is left to carry the plan: its checkout has had no agent for
+        ADOPT_EMPTY — two observations that far apart with the plan's progress
+        unchanged — or every agent there is at a far-away usage limit. Only on the
+        daemon's own machine, one fresh agent is launched for it, within the caps."""
+        if members:
+            why = 'usage_limit'
+            self.adopt_empty.pop(key, None)
+        else:
+            seen = self.adopt_empty.get(key)
+            if seen is None or seen[1] != plan['progress'] or now - seen[2] > ADOPT_GAP:
+                self.adopt_empty[key] = (now, plan['progress'], now)   # the count starts (over)
+                return
+            self.adopt_empty[key] = (seen[0], seen[1], now)
+            if now - seen[0] < ADOPT_EMPTY:
+                return
+            why = 'no_agent'
+        if machine != 'local':
+            self.adopt_left(machine, plan, key, 'other_machine')   # reported, never launched for
+            return
+        if self.ap.dry_run:
+            if (key, 'dry_run') not in self.adopt_told:
+                self.adopt_told.add((key, 'dry_run'))
+                self.ap.record('local:-', None, Decision('leave', 'plan_adopt', why), 'left', plan=plan['plan'])
+            return
+        if now - (info.get('report_at') or 0.0) > ADOPT_REPORT_AGE:
+            info['at'] = 0.0   # judged on a report of the last two minutes
+            return
+        # The caps, read fail-closed from the private launch logs: one launch per plan
+        # per ADOPT_EVERY and MAX_ADOPTS in all; the hourly cap shared with revives and handoffs.
+        logged = self.io.adopt_history(plan['plan'], plan['repo_root'])
+        if logged is None:
+            self.adopt_fail_once(key, plan, 'launch_log')
+            return
+        mine = sorted(set(logged[0]) | set(self.adopt_times.get(key, [])))
+        if len(mine) >= MAX_ADOPTS:
+            self.adopt_left(machine, plan, key, 'launch_cap')
+            return
+        if any(now - t < ADOPT_EVERY for t in mine):
+            return
+        self.revive_log = [t for t in self.revive_log if now - t < 3600]
+        if launches_in_hour(self.revive_log, logged[1], now) >= REVIVES_PER_HOUR:
+            return
+        try:
+            self.io.adopt_ready(plan['repo_root'])   # what can never launch spends no cap
+        except Exception:
+            self.adopt_fail_once(key, plan, 'unlaunchable')
+            return
+        # Every launch, also a failed one, is counted first: here and in the private log.
+        if not self.io.adopt_note(now, plan['plan'], plan['repo_root']):
+            self.adopt_fail_once(key, plan, 'launch_log')
+            return
+        self.revive_log.append(now)
+        self.adopt_times.setdefault(key, []).append(now)
+        kinds = []
+        for pane in members:
+            kind = (by_pane.get(pane) or {}).get('agent')
+            if isinstance(kind, str) and kind not in kinds:
+                kinds.append(kind)
+        kinds += [k for k in REVIVE_KINDS if k not in kinds]
+        try:
+            made = self.io.adopt_launch(plan['plan'], plan['repo_root'], kinds)
+            if not HANDOFF_PANE_RE.fullmatch(made['pane']) or made['pane'] in by_pane:
+                self.io.revive_release(made.get('kind'), made.get('profile'), made.get('workspace'))
+                raise ValueError('not a pane of the daemon\'s own')
+        except Exception:  # a refusal or a tool failure: counted, recorded, told
+            self.ap.record('local:-', None, Decision('leave', 'adopt_failed', 'launch'), 'left',
+                           plan=plan['plan'])
+            self.adopt_event('adopt_failed', 'local', plan['plan'], None, plan['repo_root'])
+            return
+        self.adopts[key] = dict(made, state='starting', at=now, why=why, ready_seq=None)
+        self.adopt_empty.pop(key, None)
+        new_addr = 'local:%s' % made['pane']
+        self.ap.record(new_addr, made.get('kind'), Decision('prompt', 'plan_adopt_launched', why), 'nudged',
+                       plan=plan['plan'])
+        self.adopt_event('plan_adopt_launched', 'local', plan['plan'], new_addr, plan['repo_root'])
+
+    def adopt_fail_once(self, key, plan, why):
+        if (key, why) not in self.adopt_told:
+            self.adopt_told.add((key, why))
+            self.ap.record('local:-', None, Decision('leave', 'adopt_failed', why), 'left', plan=plan['plan'])
+
+    def adopt_tick(self, key, info, rows, by_pane, agents, lag, now, prompted):
+        """Drive one launch: brief the fresh agent once it is up and the plan, read
+        again, is still pending and approved; done when a lead record names the
+        plan; given up — the lease released and the workspace the daemon created
+        closed, never another pane — past its deadline."""
+        r = self.adopts[key]
+        pane, addr = r['pane'], 'local:%s' % r['pane']
+        report = info['report']
+        led = self.adopt_led(report, key)
+        if led is not None:
+            del self.adopts[key]
+            lead = led.get('lead')
+            self.ap.record('local:%s' % (local_pane(lead) or '-'), r.get('kind'),
+                           Decision('leave', 'plan_adopted', 'claimed'), 'left', plan=led['plan'])
+            self.adopt_event('plan_adopted', 'local', led['plan'], lead, key[1])
+            return
+        if r['state'] == 'briefed':
+            if now - r['at'] > ADOPT_CLAIM:
+                self.adopt_abort(key, 'claim_timeout')
+            return
+        if not self.revive_can_prompt('local', pane, by_pane):
+            if now - r['at'] > ADOPT_START:
+                self.adopt_abort(key, 'start_timeout')
+            return
+        # The agent is up: the plan is read again before anything is said to it.
+        if r['ready_seq'] is None:
+            r['ready_seq'], r['ready_at'] = info.get('seq', 0), now
+            info['at'] = 0.0
+            return
+        if info.get('state') != 'ok' or info.get('seq', 0) <= r['ready_seq']:
+            if now - r['ready_at'] > ADOPT_START:
+                self.adopt_abort(key, 'plan_changed')   # it could not be read again: nothing is sent
+            else:
+                info['at'] = 0.0
+            return
+        plan = None
+        for item in report.get('pending') or []:
+            if item.get('repo_root') == key[1] and item.get('plan') == key[2]:
+                plan = item
+        others = [p for p in self.adopt_members(plan, rows, by_pane)
+                  if p != pane and 'local:%s' % p not in self.adopt_gone] if plan else []
+        limited = [p for p in others if self.adopt_limited('local', p, by_pane, agents, lag, now)]
+        if plan is None or self.adopt_refusal(plan, others, limited, now, recency=False) is not None \
+                or len(limited) < len(others):
+            self.adopt_abort(key, 'plan_changed')
+            return
+        sent = self.io.prompt('local', pane, ADOPT_RESUME_TEXT % (
+            key[2], json.dumps(key[1]), key[2]))
+        if sent is False:
+            self.adopt_abort(key, 'prompt_failed')   # a prompt is never sent twice
+            return
+        r.update(state='briefed', at=now)
+        prompted.add(addr)
+        self.ap.record(addr, (by_pane.get(pane) or {}).get('agent'),
+                       Decision('prompt', 'plan_adopt_briefed', r['why']), 'nudged', plan=key[2])
+
+    def adopt_abort(self, key, why):
+        r = self.adopts.pop(key)
+        # Its workspace is closed with it: while Herdr may still list the pane it is
+        # nobody's agent, never asked about the plan.
+        self.adopt_gone['%s:%s' % (key[0], r['pane'])] = self.ap.clock()
+        self.io.revive_release(r.get('kind'), r.get('profile'), r.get('workspace'))
+        self.ap.record('local:%s' % r['pane'], r.get('kind'), Decision('leave', 'adopt_failed', why), 'left',
+                       plan=key[2])
+        self.adopt_event('adopt_failed', 'local', key[2], 'local:%s' % r['pane'], key[1])
 
     def adopt_event(self, event, machine, plan, lead, repo_root):
         self.io.event({'schema': EVENT_SCHEMA, 'event': event, 'plan': plan, 'machine': machine,

@@ -458,6 +458,7 @@ class IO(object):
     def label(self, m): return m
     def identity(self): return {'pane': 'w9:p9', 'local_is': None, 'server': 'abc'}
     def plans(self, m, panes, f): self.fetched += 1; return self.state_, self.report
+    def adopt_history(self, plan, repo): raise AssertionError('no launch is expected in these checks')
     def save_fleet(self, t): self.saved = t
     def load_fleet(self): return None
     def event(self, e, dry):
@@ -586,7 +587,7 @@ quiet('working', rows=[row('w1:p2', 'working')])
 quiet('excluded', exclude=['local:w1:p2'])
 quiet('out of scope', rows=[row('w1:p2', in_scope=False)])
 quiet('the daemon\'s own pane', rows=[row('w1:p2', you=True)])
-quiet('not listed any more', rows=[row('w1:p9', cwd='/elsewhere')])
+quiet('not listed any more', rows=[row('w1:p9', cwd='/elsewhere')], passes=1)
 quiet('a dry run sends nothing', dry_run=True)
 quiet('--no-nudge', nudge=False)
 io, ap = fresh(dry_run=True); io.rows = [row('w1:p2')]; io.report = rep(pend())
@@ -826,4 +827,427 @@ assert_not_contains "a dry run picks and leases nothing" "$(cat "$FAKE_AK_DIR/ar
 run "$HELPER" autopilot --loop --once --dry-run
 assert_rc "without --adopt the kit is not required" 0
 export PATH=$PD_OLDPATH
+unset FAKE_AK_DIR
+
+# --- --adopt: a pending plan with nobody left to carry it gets one fresh agent ----------------------
+run python3 - "$PD_SCRIPTS" <<'PY'
+import json, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import autopilot as A
+now = [1_800_000_000.0]
+def ts(ago): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now[0] - ago))
+class IO(object):
+    self_machine = None
+    def __init__(self, machines=('local',)):
+        self.rows, self.report, self.sent, self.events, self.log, self.screens = {}, {}, [], [], [], {}
+        self.machines = list(machines)
+        self.launched, self.released, self.noted, self.checked = [], [], [], []
+        self.logs_ok, self.fail_launch, self.ready_ok, self.next_pane, self.prompt_ok = True, False, True, 9, True
+        self.old_mine, self.old_all, self.pane_for = [], [], None
+    def sources(self): return list(self.machines)
+    def agents(self, m): return [dict(r) for r in self.rows.get(m, [])]
+    def read(self, m, p): return self.screens.get(p, '')
+    def state(self, m, p): return [r for r in self.rows[m] if r['pane'] == p][0]['state']
+    def keys(self, m, p, k): self.sent.append(('keys', p, tuple(k))); return True
+    def prompt(self, m, p, t): self.sent.append(('prompt', p, t)); return self.prompt_ok
+    def record(self, addr, kind, choice, outcome, dry, plan=None): self.log.append((outcome, choice.cls, choice.why, plan, addr))
+    def warn(self, a, e): raise e
+    def label(self, m): return m
+    def identity(self): return {'pane': 'w0:p0', 'local_is': None, 'server': 'abc'}
+    def plans(self, m, panes, f): return 'ok', self.report.get(m, {'plans': [], 'agents': [], 'queues': []})
+    def save_fleet(self, t): self.saved = t
+    def load_fleet(self): return None
+    def event(self, e, dry):
+        if not dry:
+            self.events.append((e['event'], e['plan'], e['lead']))
+    def adopt_ready(self, repo):
+        self.checked.append(repo)
+        if not self.ready_ok:
+            raise RuntimeError('not a directory')
+    def adopt_history(self, plan, repo):
+        if not self.logs_ok:
+            return None
+        return ([t for t, p, r in self.noted if (p, r) == (plan, repo)] + list(self.old_mine),
+                [t for t, _p, _r in self.noted] + list(self.old_all))
+    def adopt_note(self, when, plan, repo):
+        if not self.logs_ok:
+            return False
+        self.noted.append((when, plan, repo)); return True
+    def adopt_launch(self, plan, repo, kinds):
+        if self.fail_launch:
+            raise RuntimeError('no account')
+        pane = self.pane_for or 'w%d:p1' % self.next_pane
+        self.next_pane += 1
+        self.launched.append((plan, repo, list(kinds), pane))
+        return {'pane': pane, 'terminal': 't', 'workspace': pane.split(':')[0], 'kind': 'claude', 'profile': '@work1'}
+    def revive_release(self, kind, profile, ws): self.released.append((kind, profile, ws))
+row = lambda pane, state='idle', agent='claude', **kw: dict({'pane': pane, 'state': state, 'agent': agent, 'seq': 1,
+                                                             'turn': 1, 'you': False, 'cwd': '/r'}, **kw)
+def pend(pid='PLAN_7_left', **kw):
+    return dict({'plan': pid, 'repo_root': '/r', 'plan_dir': '/r/x/plans/%s' % pid, 'class': 'open',
+                 'blocker_class': None, 'progress': '0123456789abcdef', 'state_updated_at': ts(3600),
+                 'tasks_done': 1, 'tasks_total': 2, 'current_task': None, 'approved': True, 'began': True,
+                 'tracked': False, 'panes': [], 'detail': None}, **kw)
+def rep(*pending, **kw):
+    return dict({'plans': [], 'agents': [], 'queues': [], 'pending': list(pending)}, **kw)
+def fresh(machines=('local',), **kw):
+    io = IO(machines)
+    kw.setdefault('adopt', True)
+    return io, A.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0, **kw)
+def step(ap, s=60):
+    now[0] += s; ap.run_pass()
+def wait_out(ap, seconds=A.ADOPT_EMPTY + 240):
+    """Passes a minute apart: the empty checkout is seen again and again."""
+    for _ in range(int(seconds // 60)):
+        step(ap)
+prompts_to = lambda io, pane: [t for k, p, t in io.sent if k == 'prompt' and p == pane]
+classes = lambda io: [o[1] for o in io.log]
+READY = 'Claude Code\n\n❯ \n'
+LIMIT = "You've hit your usage limit. Try again in 2 hours 13 minutes.\n"
+BRIEF = ('Plan PLAN_7_left in the repository at "/r" is not finished and no agent is left to carry it. Claim its lead '
+         "with `herdr-peers lead claim --plan PLAN_7_left`; if the plan holds a pending handoff packet, accept it for "
+         "your own pane through the plan tool's handoff-accept step; then resume the plan through the plan tool's "
+         "resume flow and carry it to its end, respecting its gates and the authority already recorded in the plan. "
+         "Never weaken a gate to pass it. If the plan cannot go on without something only the developer can provide, "
+         "record the blocker in the plan state and stop.")
+assert A.ADOPT_RESUME_TEXT % ('PLAN_7_left', '"/r"', 'PLAN_7_left') == BRIEF
+assert A.ADOPT_RESUME_TEXT.count('%s') == 3 and '%' not in A.ADOPT_RESUME_TEXT.replace('%s', '')
+led = lambda pane='w9:p1', **kw: dict({
+    'plan': 'PLAN_7_left', 'server': 's', 'lead': 'local:%s' % pane, 'epoch': 1, 'succession': [], 'lanes': [],
+    'repo_root': '/r', 'plan_dir': '/r/x/plans/PLAN_7_left', 'class': 'open', 'blocker_class': None,
+    'progress': 'ffffffffffffffff', 'state_updated_at': None, 'updated_at': ts(10), 'lead_in_repo': True,
+    'open_asks': 0, 'tasks_done': 1, 'tasks_total': 2, 'current_task': None, 'detail': None, 'appoint': None,
+    'appointed': False}, **kw)
+
+# 1. No agent in the checkout for 15 minutes: exactly one pick, in the plan's repository; briefed once the
+#    agent is up and the plan, read again, is still pending; told when a lead record names the plan.
+io, ap = fresh()
+io.report['local'] = rep(pend())
+ap.run_pass()
+wait_out(ap, A.ADOPT_EMPTY - 120)
+assert io.launched == [], 'not before the checkout has been empty for 15 minutes'
+wait_out(ap, 180)
+assert io.launched == [('PLAN_7_left', '/r', ['claude'], 'w9:p1')], io.launched
+assert io.checked == ['/r'] and len(io.noted) == 1, 'the launch is counted before it is made'
+assert ('nudged', 'plan_adopt_launched', 'no_agent', 'PLAN_7_left', 'local:w9:p1') in io.log, io.log
+assert io.events == [('plan_adopt_launched', 'PLAN_7_left', 'local:w9:p1')], io.events
+step(ap); step(ap)
+assert len(io.launched) == 1 and prompts_to(io, 'w9:p1') == [], 'nothing is said before the agent is up'
+io.rows['local'] = [row('w9:p1', 'idle')]; io.screens['w9:p1'] = READY
+io.report['local'] = rep(pend(panes=['w9:p1']))
+step(ap)
+assert prompts_to(io, 'w9:p1') == [], 'the plan is read again first'
+step(ap)
+assert prompts_to(io, 'w9:p1') == [BRIEF], io.sent
+assert ('nudged', 'plan_adopt_briefed', 'no_agent', 'PLAN_7_left', 'local:w9:p1') in io.log
+step(ap); step(ap)
+assert len(prompts_to(io, 'w9:p1')) == 1 and len(io.launched) == 1, 'briefed once, launched once'
+io.report['local'] = rep(plans=[led()])
+step(ap)
+assert io.events[-1] == ('plan_adopted', 'PLAN_7_left', 'local:w9:p1') and classes(io).count('plan_adopted') == 1
+assert io.released == [] and not ap.plans.adopts, 'once claimed, the workspace and the lease are the agent\'s'
+step(ap); step(ap)
+assert [e[0] for e in io.events] == ['plan_adopt_launched', 'plan_adopted'], io.events
+assert not any(k == 'keys' for k, _p, _t in io.sent), 'no pane is keyed'
+
+# 2. Every agent of the checkout at a usage limit that resets more than 30 minutes away: launched without
+#    the 15 minutes; a nearer reset, or no reset time, is waited for.
+for banner, want in ((LIMIT, 1), ("You've hit your usage limit. Try again in 10 minutes.\n", 0),
+                     ("You've hit your usage limit.\n", 0)):
+    io, ap = fresh()
+    io.rows['local'] = [row('w1:p2', 'blocked', agent='codex')]; io.screens['w1:p2'] = banner
+    io.report['local'] = rep(pend(panes=['w1:p2']))
+    ap.run_pass(); step(ap); step(ap)
+    assert len(io.launched) == want, (banner, io.launched, io.log)
+    assert prompts_to(io, 'w1:p2') == [] or 'PLAN_7_left' not in ''.join(prompts_to(io, 'w1:p2')), \
+        'an agent at its limit is never asked about the plan'
+    if want:
+        assert io.launched[0][2] == ['codex', 'claude'], 'the kind of the agents at their limit first'
+        assert ('nudged', 'plan_adopt_launched', 'usage_limit', 'PLAN_7_left', 'local:w9:p1') in io.log
+# ... and then a plan unchanged for more than 24 hours counts too (within the 14 days)
+io, ap = fresh()
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2'], state_updated_at=ts(3 * 86400)))
+ap.run_pass(); step(ap); step(ap)
+assert len(io.launched) == 1
+io, ap = fresh()
+io.report['local'] = rep(pend(state_updated_at=ts(3 * 86400)))
+ap.run_pass(); wait_out(ap)
+assert io.launched == [], 'with nobody at a limit, a plan unchanged for 24 hours is left'
+# one of two agents at a limit, the other free: nobody is asked, nothing is launched
+io, ap = fresh()
+io.rows['local'] = [row('w1:p2', 'blocked'), row('w1:p3', 'idle')]
+io.screens['w1:p2'] = LIMIT; io.screens['w1:p3'] = READY
+io.report['local'] = rep(pend(panes=['w1:p2', 'w1:p3']))
+ap.run_pass(); wait_out(ap)
+assert io.launched == [] and 'plan_adopt_asked' not in classes(io)
+assert [o[2] for o in io.log if o[1] == 'plan_adopt_left'] == ['several_agents']
+
+# 3. Without the grant nothing is launched; nor with --no-nudge; a dry run records once what it would do.
+for kw in ({'adopt': False}, {'nudge': False}):
+    io, ap = fresh(**kw)
+    io.report['local'] = rep(pend())
+    ap.run_pass(); wait_out(ap)
+    assert io.launched == [] and io.noted == [] and io.events == [], kw
+io, ap = fresh(dry_run=True)
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == [] and io.noted == [] and io.events == []
+assert [o[1:4] for o in io.log if o[1] == 'plan_adopt'] == [('plan_adopt', 'no_agent', 'PLAN_7_left')], io.log
+
+# 4. A plan on another machine is reported, never launched for.
+io, ap = fresh(machines=('local', 'far'))
+io.report['far'] = rep(pend())
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == [] and io.noted == []
+assert [(o[2], o[4]) for o in io.log if o[1] == 'plan_adopt_left'] == [('other_machine', 'far:-')], io.log
+
+# 5. An agent that appears in the checkout, or progress, starts the 15 minutes over.
+io, ap = fresh()
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY - 180)
+io.report['local'] = rep(pend(progress='b' * 16))
+wait_out(ap, 600)
+assert io.launched == [], 'the plan moved: the count starts over'
+wait_out(ap, 600)
+assert len(io.launched) == 1
+io, ap = fresh()
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY - 180)
+io.rows['local'] = [row('w1:p2', 'working')]; io.report['local'] = rep(pend(panes=['w1:p2']))
+wait_out(ap, 600)
+io.rows['local'] = []; io.report['local'] = rep(pend())
+wait_out(ap, 600)
+assert io.launched == [], 'an agent was there meanwhile: the count starts over'
+# an agent the daemon may not prompt still counts as present
+for extra in ({'exclude': ['local:w1:p2']}, {}):
+    io, ap = fresh(**extra)
+    io.rows['local'] = [row('w1:p2', 'idle', in_scope=bool(extra))]; io.screens['w1:p2'] = READY
+    io.report['local'] = rep(pend(panes=['w1:p2'] if extra else []))
+    ap.run_pass(); wait_out(ap); wait_out(ap)
+    assert io.launched == [] and 'plan_adopt_asked' not in classes(io), extra
+
+# 6. Caps: one launch per plan per 6 hours and two in all; two an hour across the fleet with revives
+#    and handoffs; across a restart (the log, not the memory, is what counts).
+io, ap = fresh()
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap)
+assert len(io.launched) == 1
+wait_out(ap, A.ADOPT_START + 120)
+assert io.released == [('claude', '@work1', 'w9')] and ('left', 'adopt_failed', 'start_timeout', 'PLAN_7_left', 'local:w9:p1') in io.log
+assert io.events[-1] == ('adopt_failed', 'PLAN_7_left', 'local:w9:p1')
+wait_out(ap, 3600)
+assert len(io.launched) == 1, 'one launch per plan per 6 hours'
+io.report['local'] = rep(pend(state_updated_at=ts(600)))
+wait_out(ap, A.ADOPT_EVERY)
+assert len(io.launched) == 2, io.launched
+io.report['local'] = rep(pend(state_updated_at=ts(600)))
+wait_out(ap, A.ADOPT_START + 120); wait_out(ap, A.ADOPT_EVERY + 1200)
+assert len(io.launched) == 2, 'two launches per plan in all'
+assert [o[2] for o in io.log if o[1] == 'plan_adopt_left'] == ['launch_cap'], io.log
+# a restarted daemon reads the same log: the plan's own launches, and the hour's
+for mine, others, want in (([3600], [], 0), ([8 * 3600], [], 1), ([9 * 3600, 8 * 3600], [], 0),
+                           ([], [60, 120], 0), ([], [4000, 5000], 1)):
+    io, ap = fresh()
+    io.old_mine = [now[0] - ago for ago in mine]
+    io.old_all = [now[0] - ago for ago in mine + others]
+    io.report['local'] = rep(pend())
+    ap.run_pass(); wait_out(ap)
+    assert len(io.launched) == want, (mine, others, io.launched)
+# two plans in two checkouts within the hour, a third waits for the hour
+io, ap = fresh()
+io.report['local'] = rep(pend('PLAN_a', repo_root='/a', plan_dir='/a/x/plans/PLAN_a'),
+                         pend('PLAN_b', repo_root='/b', plan_dir='/b/x/plans/PLAN_b'),
+                         pend('PLAN_c', repo_root='/c', plan_dir='/c/x/plans/PLAN_c'))
+ap.run_pass(); wait_out(ap)
+assert sorted(l[0] for l in io.launched) == ['PLAN_a', 'PLAN_b'], io.launched
+# a launch log that cannot be read launches nothing, recorded once
+io, ap = fresh()
+io.logs_ok = False
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == [] and [o[2] for o in io.log if o[1] == 'adopt_failed'] == ['launch_log'], io.log
+# what can never launch spends no cap
+io, ap = fresh()
+io.ready_ok = False
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == [] and io.noted == [] and [o[2] for o in io.log if o[1] == 'adopt_failed'] == ['unlaunchable']
+# a failed launch is counted, recorded and told
+io, ap = fresh()
+io.fail_launch = True
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap)
+assert len(io.noted) == 1 and ('left', 'adopt_failed', 'launch', 'PLAN_7_left', 'local:-') in io.log
+assert io.events == [('adopt_failed', 'PLAN_7_left', None)], io.events
+# a pane the daemon did not create is refused: an existing pane's id is never taken for the new agent
+io, ap = fresh()
+io.rows['local'] = [row('w5:p5', 'working', cwd='/elsewhere')]; io.pane_for = 'w5:p5'
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap)
+assert io.released == [('claude', '@work1', 'w5')] and not ap.plans.adopts and prompts_to(io, 'w5:p5') == []
+assert ('left', 'adopt_failed', 'launch', 'PLAN_7_left', 'local:-') in io.log
+
+# 7. Giving up: the plan changed before the brief; a plan nobody claimed 10 minutes after it; a prompt that failed.
+def launched_and_up(**kw):
+    io, ap = fresh(**kw)
+    io.report['local'] = rep(pend())
+    ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY + 60)
+    assert len(io.launched) == 1
+    io.rows['local'] = [row('w9:p1', 'idle')]; io.screens['w9:p1'] = READY
+    return io, ap
+for label, changed in (('edited after its approval', rep(pend(panes=['w9:p1'], approved=False))),
+                       ('tracked by git now', rep(pend(panes=['w9:p1'], tracked=True))),
+                       ('blocked now', rep(pend(panes=['w9:p1'], **{'class': 'blocked'}))),
+                       ('gone from the list', rep()),
+                       ('another agent came to the checkout', rep(pend(panes=['w9:p1', 'w1:p2'])))):
+    io, ap = launched_and_up()
+    if label.startswith('another'):
+        io.rows['local'].append(row('w1:p2', 'idle')); io.screens['w1:p2'] = READY
+    io.report['local'] = changed
+    step(ap); step(ap); step(ap)
+    assert prompts_to(io, 'w9:p1') == [], label
+    assert ('left', 'adopt_failed', 'plan_changed', 'PLAN_7_left', 'local:w9:p1') in io.log, (label, io.log)
+    assert io.released == [('claude', '@work1', 'w9')], label
+io, ap = launched_and_up()
+io.report['local'] = rep(pend(panes=['w9:p1']))
+step(ap); step(ap)
+assert len(prompts_to(io, 'w9:p1')) == 1
+wait_out(ap, A.ADOPT_CLAIM - 120)
+assert io.released == []
+wait_out(ap, 300)
+assert io.released == [('claude', '@work1', 'w9')] and ('left', 'adopt_failed', 'claim_timeout', 'PLAN_7_left', 'local:w9:p1') in io.log
+assert [e[0] for e in io.events] == ['plan_adopt_launched', 'adopt_failed'], 'reported once'
+io.rows['local'] = []; io.report['local'] = rep(pend())   # its workspace was closed with it
+wait_out(ap, 600)
+assert len(prompts_to(io, 'w9:p1')) == 1 and len(io.released) == 1 and [e[0] for e in io.events].count('adopt_failed') == 1
+io, ap = launched_and_up()
+io.prompt_ok = False
+io.report['local'] = rep(pend(panes=['w9:p1']))
+step(ap); step(ap)
+assert ('left', 'adopt_failed', 'prompt_failed', 'PLAN_7_left', 'local:w9:p1') in io.log
+io.rows['local'] = []; io.report['local'] = rep(pend()); io.prompt_ok = True
+step(ap); step(ap)
+assert len(prompts_to(io, 'w9:p1')) == 1, 'a prompt is never sent twice'
+# a fresh agent at a login, a dialog or with a draft is not briefed
+io, ap = launched_and_up()
+io.screens['w9:p1'] = 'Select login method:\n❯ 1. Claude account with subscription\n  2. Anthropic Console account\n'
+io.rows['local'] = [row('w9:p1', 'blocked')]
+io.report['local'] = rep(pend(panes=['w9:p1']))
+wait_out(ap, A.ADOPT_START + 120)
+assert prompts_to(io, 'w9:p1') == [] and ('left', 'adopt_failed', 'start_timeout', 'PLAN_7_left', 'local:w9:p1') in io.log
+# while a launch is under way nothing else is asked or launched for that checkout
+io, ap = launched_and_up()
+io.report['local'] = rep(pend(panes=['w9:p1']), pend('PLAN_8_other', panes=['w9:p1'], state_updated_at=ts(60)))
+step(ap); step(ap); step(ap)
+assert len(io.launched) == 1 and 'plan_adopt_asked' not in classes(io)
+assert prompts_to(io, 'w9:p1') == [BRIEF], 'only its own plan is said to the fresh agent'
+print('ok')
+PY
+assert_rc "--adopt: an orphan plan gets one fresh agent, briefed once on a re-read plan; caps, give-up and release" 0
+assert_eq "(scripted orphan checks ran to their end)" "ok" "$OUT"
+
+# --- the adoption launch and its private log, against the fakes -------------------------------------
+new_world adopt_launch
+export FAKE_AK_DIR="$WORLD/ak"; mkdir -p "$FAKE_AK_DIR"
+PD_BIN="$WORLD/bin"; mkdir -p "$PD_BIN"; ln -s "$ROOT/tests/fakes/agentkit/ak" "$PD_BIN/ak"
+PD_OLDPATH=$PATH; export PATH="$PD_BIN:$PATH"
+cat >"$FAKE_AK_DIR/pick-v2.json" <<'JSON'
+{"schema": "pick-v2", "interface": 1, "qualifies": true, "kind": "claude", "cli": "claude", "profile": "@work1",
+ "launch": {"argv": ["ak", "claude", "@work1", "--ask"], "env_names": [], "permissions": "ask"}}
+JSON
+PD_REPO="$WORLD/repo"; mkdir -p "$PD_REPO"
+run python3 - "$PD_SCRIPTS" "$(cd "$PD_REPO" && pwd -P)" <<'PY'
+import json, os, stat, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import herdr_peers as H
+io = H.AutopilotIO(H.Store(), 'w1:p1', None, None, quiet=True)
+repo = sys.argv[2]
+assert io.adopt_ready(repo) == repo
+for bad in ('/no/such/dir', 'relative/path', repo + '/../' + repo.rsplit('/', 1)[-1], None, 7):
+    try:
+        io.adopt_ready(bad)
+        raise AssertionError('ready in %r' % (bad,))
+    except H.Stop:
+        pass
+for bad in ('a/b', '../x', '-x', '', 'P Q', None):
+    try:
+        io.adopt_launch(bad, repo, ['claude'])
+        raise AssertionError('launched for %r' % (bad,))
+    except H.Stop as exc:
+        assert 'not a plan id' in exc.message, exc.message
+info = io.adopt_launch('PLAN_990_left', repo, ['claude,codex', 'cl aude', '', 7, 'claude'])
+assert info['pane'] == 'w9:p1' and info['kind'] == 'claude' and info['profile'] == '@work1', info
+io.revive_release(info['kind'], info['profile'], info['workspace'])
+
+# the log: private, one entry per launch, a plan named with a digest of its repository
+path = os.path.join(io.store.dir, H.ADOPT_LOG)
+assert io.adopt_history('PLAN_990_left', repo) == ([], []) and not os.path.exists(path)
+os.makedirs(io.store.dir, 0o700, exist_ok=True)   # the running daemon's own state directory
+assert io.adopt_note(1000.0, 'PLAN_990_left', repo)
+info = os.lstat(path)
+assert stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1
+doc = json.load(open(path))
+assert set(doc) == {'launches'} and len(doc['launches']) == 1 and H.ADOPT_ENTRY_RE.fullmatch(doc['launches'][0][1])
+assert repo not in open(path).read(), 'the log names no path'
+assert io.adopt_history('PLAN_990_left', repo) == ([1000.0], [1000.0])
+assert io.adopt_history('PLAN_990_left', '/another/repo') == ([], [1000.0]), 'the same name elsewhere is another plan'
+assert io.adopt_history('PLAN_other', repo) == ([], [1000.0])
+# the hourly cap is shared with revives and handoffs, in every direction
+now = time.time()
+assert io.adopt_note(now, 'PLAN_990_left', repo)
+assert now in io.revive_history(), 'a revive counts the adoption launches of the hour'
+assert now in io.handoff_history()['launches'], 'and so does a handoff'
+io.revive_note(now - 5, 'P1')
+assert io.handoff_note(now - 6, 'local:w1:p2')
+assert sorted(io.adopt_history('PLAN_990_left', repo)[1]) == sorted([1000.0, now, now - 5, now - 6])
+# fail closed: a log that exists and cannot be trusted launches nothing — for all three kinds of launch
+def spoil(name, how):
+    p = os.path.join(io.store.dir, name)
+    keep = open(p).read()
+    def undo():
+        if os.path.lexists(p):
+            os.remove(p)
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600); os.write(fd, keep.encode()); os.close(fd)
+    if how == 'mode':
+        os.chmod(p, 0o644)
+    elif how == 'malformed':
+        open(p, 'w').write('{nope')
+    elif how == 'shape':
+        open(p, 'w').write(json.dumps({'launches': [[1.0, 'x y']]}))
+    elif how == 'link':
+        os.remove(p); t = p + '.target'; open(t, 'w').write(keep); os.chmod(t, 0o600); os.symlink(t, p)
+    elif how == 'twin':
+        os.link(p, p + '.twin')
+    return undo
+for name in (H.ADOPT_LOG, H.HANDOFF_LOG, H.REVIVE_LOG):
+    for how in ('mode', 'malformed', 'shape', 'link', 'twin'):
+        undo = spoil(name, how)
+        assert io.adopt_history('PLAN_990_left', repo) is None, (name, how)
+        if name == H.ADOPT_LOG:
+            assert io.revive_history() is None and io.handoff_history() is None, how
+            assert not io.adopt_note(now, 'PLAN_990_left', repo), how
+        for extra in (os.path.join(io.store.dir, name) + '.twin', os.path.join(io.store.dir, name) + '.target'):
+            if os.path.lexists(extra):
+                os.remove(extra)
+        undo()
+        assert io.adopt_history('PLAN_990_left', repo) is not None, (name, how)
+for bad in ('a/b', '', None, 7, 'P Q', '../x'):
+    assert not io.adopt_note(now, bad, repo), ('only a plan id is counted', bad)
+assert not io.adopt_note(now, 'PLAN_990_left', None) and io.adopt_history(None, repo) is None
+print('ok')
+PY
+assert_rc "the adoption launch picks in ask mode, leases for adopt, starts in the plan's repository; its log is private and fail-closed" 0
+assert_eq "(adoption I/O checks ran to their end)" "ok" "$OUT"
+assert_contains "the lease names its purpose" "$(cat "$FAKE_AK_DIR/argv.log")" "--purpose adopt"
+assert_contains "only kinds that pass the kit's own rule reach ak pick" "$(cat "$FAKE_AK_DIR/argv.log")" "pick --kinds claude --owner"
+assert_contains "and is released when the launch is given up" "$(cat "$FAKE_AK_DIR/argv.log")" "lease release claude @work1"
+assert_contains "the workspace starts in the plan's repository" "$(cat "$FAKE_HERDR_DIR/local/workspaces.log")" "$(cd "$PD_REPO" && pwd -P)"
+assert_contains "and is labelled for the plan" "$(cat "$FAKE_HERDR_DIR/local/workspaces.log")" "adopt PLAN_990_left"
+assert_contains "and is closed with it" "$(cat "$FAKE_HERDR_DIR/local/workspaces.log")" '"verb": "close"'
+assert_not_contains "no permission-bypass flag is ever typed" "$(cat "$FAKE_HERDR_DIR/argv.log" 2>/dev/null)" "dangerously"
+export PATH=$PD_OLDPATH
+
 unset FAKE_AK_DIR

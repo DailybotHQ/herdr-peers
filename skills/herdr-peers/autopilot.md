@@ -932,9 +932,10 @@ herdr-peers autopilot start --loop --adopt
     restarted daemon may ask once more. Each ask counts in the pane's cap
     of 3 prompts an hour (§5.3), and every guard of a loop prompt applies: not
     the daemon's own pane, the brain, an excluded pane or one outside the
-    scope; not a pane that handed its work off or was launched by a handoff
-    in the last 24 hours (§7c); not with `--no-nudge`; never while the
-    handoff marks cannot be trusted.
+    scope; not a pane that handed its work off in the last 24 hours, nor
+    one a handoff, a revive or an adoption launch is working with (§7b,
+    §7c); not with `--no-nudge`; never while the handoff marks cannot be
+    trusted.
   - An agent that leads, succeeds or works as a lane on another open plan
     is not asked, and neither is one at a usage limit.
   - The agent may be on any enabled machine: it is prompted through Herdr
@@ -947,8 +948,9 @@ herdr-peers autopilot start --loop --adopt
     the plan.
 - **An orphan gets one fresh agent.** A plan is an orphan when its checkout
   has had **no agent for 15 minutes** — two observations of the daemon at
-  least that far apart, with the plan's state unchanged between them; a
-  restarted daemon starts the count again — or when **every** agent of its
+  least that far apart, with the plan's progress unchanged between them; a
+  restarted daemon, or a gap of more than 15 minutes between two looks,
+  starts the count again — or when **every** agent of its
   checkout is at a usage limit whose own banner says it resets more than 30
   minutes away (the reading of §7b; a nearer reset is cheaper to wait for,
   and the screen pass retries that pane). An agent whose account reads
@@ -972,10 +974,12 @@ herdr-peers autopilot start --loop --adopt
     you would have been asked. What cannot launch at all (no such
     directory) is refused before a launch is counted (`why=unlaunchable`).
   - **The brief.** Once the agent is up and its pane shows its own empty
-    input line, the daemon reads the plan again. Only if it is still
-    pending, still passes every rule above, still has no lead record and
-    its checkout holds no other agent that could be asked, the new agent
-    gets one fixed prompt: *"Plan P in the repository at "R" is not
+    input line, the daemon reads the plan again: it waits for a report made
+    after that moment. Only if the plan is still pending — open, begun,
+    approved by its live contract, not tracked by git, inside the 14 days (the
+    24-hour rule was judged at the launch and is not judged again) — still
+    has no lead record, and its checkout holds no other agent that is free
+    of a limit, the new agent gets one fixed prompt: *"Plan P in the repository at "R" is not
     finished and no agent is left to carry it. Claim its lead with
     `herdr-peers lead claim --plan P`; if the plan holds a pending handoff
     packet, accept it for your own pane through the plan tool's
@@ -984,8 +988,9 @@ herdr-peers autopilot start --loop --adopt
     authority already recorded in the plan. Never weaken a gate to pass it.
     If the plan cannot go on without something only the developer can
     provide, record the blocker in the plan state and stop."* The same two
-    values, the same way. If the plan changed meanwhile, nothing is sent
-    and the launch is given up (`why=plan_changed`).
+    values, the same way. If the plan changed meanwhile — or could not be
+    read again within 3 minutes — nothing is sent and the launch is given
+    up (`why=plan_changed`).
   - **No ticket.** A revive (§7b) takes a lead from a record and needs the
     daemon's one-time ticket. A pending plan has no lead record to take
     from: `lead claim` is the ordinary first claim, under the helper's own
@@ -1000,8 +1005,10 @@ herdr-peers autopilot start --loop --adopt
   hours and two per plan in all; two launches an hour across the fleet,
   counted together with revives (§7b) and handoff launches (§7c). Every
   launch — also a failed one — is written to a private launch log
-  (`adopt-log.json`, `0600`: time, plan id, repository path) before it is
-  made, so a restart resets nothing. The logs are read fail-closed: an
+  (`adopt-log.json`, `0600`: the time and the plan's id with a digest of
+  its repository's path; the log names no path) before it is made, so a
+  restart resets nothing. A plan that has had its two launches is recorded
+  once (`plan_adopt_left`, `why=launch_cap`) and left to you. The logs are read fail-closed: an
   adopt, revive or handoff launch log that exists but is a symlink, not
   this user's regular file, readable by group or others, oversized or
   malformed launches nothing (`adopt_failed`, `why=launch_log`, recorded
@@ -1022,11 +1029,17 @@ herdr-peers autopilot start --loop --adopt
   launched agent's workspace and lease are then its own: the daemon does
   not close them.
 - **Recorded.** `plan_adopt_asked` when the idle agent is asked,
-  `plan_adopt_launched` when a fresh agent is launched, `plan_adopted` when
-  a lead record names the plan, `adopt_failed` (with `why=`) when a launch
-  is given up, `plan_adopt_left` (with `why=`, once per plan and reason)
-  when a plan that passes the rules is left for you; the first four reach
-  `--notify` (`plan-event-v1`: `lead` is the pane asked or launched).
+  `plan_adopt_launched` (with `why=no_agent` or `why=usage_limit`) when a
+  fresh agent is launched, `plan_adopt_briefed` when it is given the plan,
+  `plan_adopted` when a lead record names the plan, `adopt_failed` (with
+  `why=`) when a launch is given up or refused, `plan_adopt_left` (with
+  `why=several_agents`, `other_machine` or `launch_cap`, once per plan and
+  reason) when a plan that passes the rules is left for you.
+  `plan_adopt_asked`, `plan_adopt_launched`, `plan_adopted` and
+  `adopt_failed` — the last one only for a launch that was made or tried,
+  not for `why=launch_log` or `why=unlaunchable` — reach `--notify`
+  (`plan-event-v1`: `lead` is the pane asked or launched, the new lead for
+  `plan_adopted`, null when the launch itself failed).
 
 **Fail-closed:** `--adopt` needs `--loop` and coding-agents-kit 1.3.0 or
 later (every orphan is launched through `ak pick`); without them the daemon
