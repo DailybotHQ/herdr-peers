@@ -28,6 +28,17 @@ changes bumped the minor version).
   `known-repos.json` (`0600`, at most 128) in the state root: only the
   daemon's own pass writes it, `herdr-peers plans` and a report run for
   another machine's daemon stay read-only. Nothing acts on the list yet.
+- **Pending plans on the map and in the watcher.** The map (`fleet-v1`,
+  additive: an optional `pending` list per machine) carries each pending
+  plan with its progress, current task, state time, `approved`, `began`,
+  `tracked` and the agents of its checkout that are on the map; the copies
+  left on other machines carry no detail. `herdr-peers fleet` prints them
+  (`pending <plan> … no lead record`). `fleet ui` shows one with the badge
+  `PENDING` and a line saying it has no lead record: Active while an agent
+  of its checkout works, Attention when it began, changed in the last 24
+  hours and nobody works on it, Waiting otherwise. A map without pending
+  plans renders exactly as before, the header's plan counts and every led
+  plan's view are unchanged, and the watcher's budget holds.
 - **Accounts and usage on the map.** When a machine has coding-agents-kit
   and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
   it once — one fixed command, no input, 10 seconds, at most 256 KiB, the

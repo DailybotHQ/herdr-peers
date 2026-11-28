@@ -763,6 +763,241 @@
                 }
               }
             }
+          },
+          "pending": {
+            "type": "array",
+            "description": "The plans of this machine that are not finished and that no lead record names (at most 64, the most recently changed first): shown always, acted on by the daemon only when the human started it with --adopt. Absent when there is none, and on a map written by an older daemon. The copies left on other machines carry no detail.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "plan",
+                "repo_root",
+                "class",
+                "began",
+                "approved",
+                "tracked",
+                "panes"
+              ],
+              "properties": {
+                "plan": {
+                  "type": "string"
+                },
+                "repo_root": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "class": {
+                  "enum": [
+                    "open",
+                    "blocked"
+                  ]
+                },
+                "blocker_class": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^C[1-7]$"
+                },
+                "progress": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[0-9a-f]{16}$",
+                  "description": "The plan's progress digest (changes only when the plan advances)."
+                },
+                "state_updated_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "When the plan's state file last changed."
+                },
+                "tasks_done": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "Tasks completed or skipped; null when the state is unreadable."
+                },
+                "tasks_total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "current_task": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "title"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Single line, at most 120 characters."
+                    }
+                  },
+                  "description": "The first task in progress, else blocked, else pending; null when every task is settled or the state is unreadable."
+                },
+                "approved": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Approved against its live contract and plan digest as they are now; null without a readable journal."
+                },
+                "began": {
+                  "type": "boolean"
+                },
+                "tracked": {
+                  "type": "boolean",
+                  "description": "A file of its directory is tracked by git (or git could not say)."
+                },
+                "panes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The agents on the map whose working directory is inside its working tree."
+                },
+                "detail": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "required": [
+                    "title",
+                    "tasks",
+                    "tasks_from",
+                    "blocker",
+                    "summary",
+                    "summary_at"
+                  ],
+                  "description": "Present for open and blocked plans (null otherwise): what a reader needs to follow the plan without asking its agents. Text is single-line, cleaned and cut; it is the plan's own words, shown as data.",
+                  "properties": {
+                    "title": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "From the plan's contract or manifest."
+                    },
+                    "tasks": {
+                      "type": "array",
+                      "description": "At most 64, in plan order, starting at tasks_from.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "title",
+                          "status"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "title": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "status": {
+                            "enum": [
+                              "pending",
+                              "in_progress",
+                              "completed",
+                              "blocked",
+                              "skipped",
+                              null
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "blocker": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "additionalProperties": false,
+                      "required": [
+                        "reason",
+                        "needs",
+                        "resolver"
+                      ],
+                      "properties": {
+                        "reason": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "needs": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "resolver": {
+                          "enum": [
+                            "lead",
+                            "human",
+                            null
+                          ],
+                          "description": "Who the plan's state says may resolve the blocker (the blocker record's `resolver` field); null when it does not say."
+                        }
+                      }
+                    },
+                    "summary": {
+                      "type": [
+                        "array",
+                        "null"
+                      ],
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Up to 14 lines of the plan's PROGRESS.md (goal, active task, next action, blockers), as its agents wrote them."
+                    },
+                    "summary_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                      "description": "When PROGRESS.md was last written."
+                    },
+                    "tasks_from": {
+                      "type": "integer",
+                      "description": "Index of the first listed task: a plan with more than 64 tasks is shown as a window around its current task."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }

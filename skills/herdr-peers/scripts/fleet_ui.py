@@ -295,12 +295,22 @@ class Agent(object):
 class Plan(object):
     __slots__ = ('key', 'machine', 'label', 'plan', 'cls', 'lead', 'epoch', 'situation',
                  'done', 'total', 'current', 'repo', 'blocker_class', 'detail', 'members', 'search',
-                 'moved', 'why', 'revived')
+                 'moved', 'why', 'revived', 'pending', 'began', 'approved', 'tracked', 'panes')
 
-    def __init__(self, machine, label, row):
+    def __init__(self, machine, label, row, pending=False):
         self.machine, self.label = machine, label
         self.plan = clean(row.get('plan'), 128)
         self.key = '%s/%s' % (machine, self.plan)
+        # A pending plan: not finished, and no lead record names it (2.4.0 maps). Two
+        # repositories can hold a plan of the same name, so its key carries its repository.
+        self.pending = bool(pending)
+        self.began = row.get('began') is True
+        self.approved = row.get('approved') if row.get('approved') in (True, False) else None
+        self.tracked = row.get('tracked') is True
+        self.panes = [clean(x, 80) for x in row.get('panes') or [] if isinstance(x, str)][:32] \
+            if isinstance(row.get('panes'), list) else []
+        if self.pending:
+            self.key = '%s/%s@%s' % (machine, self.plan, clean(row.get('repo_root'), 400))
         self.cls = clean(row.get('class'), 20) or 'unreadable'
         self.lead = clean(row.get('lead'), 120) or None
         self.epoch = row.get('epoch') if isinstance(row.get('epoch'), int) else None
@@ -321,8 +331,15 @@ class Plan(object):
 
     @property
     def needs_you(self):
+        if self.pending:
+            return False   # a pending plan's view is its own (plan_facet): the daemon judged nothing
         return self.cls == 'blocked' or self.situation in ('plan_blocked', 'plan_stalled', 'plan_no_lead',
                                                            'plan_lead_moved')
+
+    @property
+    def worked(self):
+        """True while an agent of its group is working."""
+        return any(a.state == 'working' for _, a in self.members)
 
     @property
     def rank(self):
@@ -339,6 +356,7 @@ class Index(object):
 
     def __init__(self, fleet, lag=0):
         self.agents, self.plans, self.machines = [], [], []
+        self.pending = []      # the plans no lead record names (never counted with the led ones)
         self.lag = lag    # the map's own age when this index was built (seconds)
         self.queue_pos = {}    # machine/plan -> (position, length, state) in its repository's queue
         self.generated_at = parse_ts((fleet or {}).get('generated_at'))
@@ -384,6 +402,13 @@ class Index(object):
             self.plans.extend(plans)
             for a in agents:
                 by_key[a.key] = a
+            here = dict((a.pane, a) for a in agents)
+            for p in m.get('pending') or []:
+                if not isinstance(p, dict):
+                    continue
+                plan = Plan(machine, label, p, pending=True)
+                plan.members = [('', here[x]) for x in plan.panes if x in here]   # the agents of its checkout
+                self.pending.append(plan)
             local = dict(('%s/%s' % (machine, p.plan), p) for p in plans)
             for a in agents:
                 for plan_id, role in a.roles:
@@ -395,6 +420,8 @@ class Index(object):
             plan.members.sort(key=lambda m: (order.get(m[0], 3), m[1].key))
         self.by_key = by_key
         self.plan_by_key = dict((p.key, p) for p in self.plans)
+        self.all_plans = dict((p.key, p) for p in self.pending)   # what a plan target opens
+        self.all_plans.update(self.plan_by_key)
 
     def counts(self):
         out = dict((s, 0) for s in STATE_ORDER)
@@ -441,7 +468,7 @@ def wanted(facet):
 
 def stale_for(plan, now, stale_after=STALE_PLAN_AFTER):
     """Seconds an open plan's state has not moved, when past the threshold; else None."""
-    if plan.cls != 'open' or plan.moved is None or now is None:
+    if plan.cls != 'open' or plan.moved is None or now is None or plan.pending:
         return None
     still = now - plan.moved
     return still if still > stale_after else None
@@ -451,7 +478,14 @@ def plan_facet(plan, now=None, queue_state=None, stale_after=STALE_PLAN_AFTER):
     """attention: blocked, stalled, no lead, a moved lead, or open with no movement
     past the threshold — something the developer can act on now; active: open and
     moving; waiting: queued, not started; done: completed; unreadable: the map
-    cannot say (shown only under All)."""
+    cannot say (shown only under All). A pending plan (no lead record): active while
+    an agent of its checkout works; attention when it began, its state changed within
+    the threshold and nobody works on it; waiting otherwise."""
+    if plan.pending:
+        if plan.worked:
+            return 'active'
+        recent = plan.moved is not None and now is not None and now - plan.moved <= stale_after
+        return 'attention' if plan.began and recent else 'waiting'
     if plan.cls == 'completed':
         return 'done'
     if plan.cls == 'unreadable':
@@ -525,11 +559,19 @@ def _plan_units(index, needle, now):
                 and not any(_matches(a.search, needle) for _, a in plan.members):
             continue
         units.append((f, 'plan', plan))
+    listed = set()
+    for plan in index.pending:
+        listed.add((plan.machine, plan.repo, plan.plan))
+        if needle and not _matches(plan.search, needle) \
+                and not any(_matches(a.search, needle) for _, a in plan.members):
+            continue
+        units.append((plan_facet(plan, now), 'plan', plan))
     for m in index.machines:
         for q in m.get('queues') or []:
             for n, it in enumerate(q['items']):
                 key = '%s/%s' % (m['machine'], it['plan'])
-                if it['state'] != 'queued' or key in index.plan_by_key:
+                if it['state'] != 'queued' or key in index.plan_by_key \
+                        or (m['machine'], q['repo'], it['plan']) in listed:   # its pending row says more
                     continue
                 if needle and not _matches(('%s %s %s' % (it['plan'], q['repo'], m['label'])).lower(), needle):
                     continue
@@ -587,7 +629,8 @@ def build_view(index, grouping='plan', needle='', facet=FOCUS, now=None):
                 in_plan.add(a.key)
             tone = 'bad' if f == 'attention' else ('dim' if plan.cls in ('completed', 'unreadable') else 'normal')
             group = Group(plan.key, 'plan', plan.plan, plan.label, plan, members, tone)
-            group.queue_pos = index.queue_pos.get(plan.key)
+            group.queue_pos = index.queue_pos.get('%s/%s' % (plan.machine, plan.plan)) if plan.pending \
+                else index.queue_pos.get(plan.key)
             group.facet = f
             group.stale = stale_for(plan, now)
             (unreadable if f == 'unreadable' else groups).append(group)
@@ -789,6 +832,9 @@ def group_header(g, width):
         p = g.plan
         badge = SITUATIONS.get(p.situation) or ('BLOCKED' if p.cls == 'blocked' else p.cls.upper())
         tone = 'bad' if p.needs_you else ('ok' if p.cls == 'open' else 'dim')
+        if p.pending:
+            badge = 'PENDING'
+            tone = 'bad' if g.tone == 'bad' else ('ok' if g.facet == 'active' else 'dim')
         line.add('▌', tone).add(' %s ' % badge, tone + '_badge').add(' ')
         if p.revived:
             line.add('↻ revived ', 'accent')
@@ -828,6 +874,18 @@ def group_header(g, width):
     return line
 
 
+def pending_phrase(plan, now):
+    """What the map knows about a plan no lead record names, in one line."""
+    words = ['no lead record', 'began' if plan.began else 'not begun']
+    if plan.approved is not None:
+        words.append('approved' if plan.approved else 'not approved as it is now')
+    if plan.tracked:
+        words.append('tracked by git')
+    if plan.moved is not None and now is not None and now >= plan.moved:
+        words.append('state changed %s ago' % span(now - plan.moved))
+    return ' · '.join(words)
+
+
 def render_list(groups, now, width):
     """Every line of the main list: group headers, the current task of a
     plan, and its agents. Pure; built once per change, drawn by window."""
@@ -842,6 +900,8 @@ def render_list(groups, now, width):
                     '    ? unreadable: %s' % UNREADABLE_WHY.get(p.why, 'the report does not say why'), 'dim'))
             if getattr(g, 'stale', None):
                 lines.append(Line(target=('plan', g.key)).add('    ◷ no movement for %s' % span(g.stale), 'bad'))
+            if p.pending:
+                lines.append(Line(target=('plan', g.key)).add('    ∅ ' + pending_phrase(p, now), 'dim'))
             if p.current and p.cls != 'completed':
                 lines.append(Line(target=('plan', g.key)).add('    ▶ now: ', 'accent').add(p.current, 'title'))
             block = (p.detail or {}).get('blocker') if p.detail else None
@@ -849,7 +909,9 @@ def render_list(groups, now, width):
                 lines.append(Line(target=('plan', g.key)).add('    ■ needs: ', 'bad').add(
                     clean(block.get('needs') or block.get('reason'), 200), 'bad'))
             if not g.members:
-                lines.append(Line(target=('plan', g.key)).add('    nobody on the map works on this plan', 'dim'))
+                lines.append(Line(target=('plan', g.key)).add(
+                    '    no agent on the map is in its checkout' if p.pending
+                    else '    nobody on the map works on this plan', 'dim'))
         if g.kind == 'queue':
             machine, items = g.plan
             for it in items:
@@ -1003,12 +1065,18 @@ def render_plan(plan, now, width):
     out = []
     head = Line().add(' ' + plan.plan + ' ', 'group_title')
     badge = SITUATIONS.get(plan.situation) or ('BLOCKED' if plan.cls == 'blocked' else plan.cls.upper())
+    if plan.pending:
+        badge = 'PENDING · ' + badge
     head.add(' %s ' % badge, ('bad' if plan.needs_you else 'ok') + '_badge')
     out.append(head)
     title = clean(d.get('title'), 200)
     if title:
         out.append(Line().add(' ' + title, 'title'))
-    out.append(Line().add(' %s · %s · epoch %s' % (plan.label, plan.repo or '-', plan.epoch or '-'), 'dim'))
+    if plan.pending:
+        out.append(Line().add(' %s · %s' % (plan.label, plan.repo or '-'), 'dim'))
+        out.append(Line().add(' ' + pending_phrase(plan, now), 'dim'))
+    else:
+        out.append(Line().add(' %s · %s · epoch %s' % (plan.label, plan.repo or '-', plan.epoch or '-'), 'dim'))
     out.append(Line())
     if plan.total:
         pct = int(100 * (plan.done or 0) / float(plan.total))
@@ -1023,9 +1091,10 @@ def render_plan(plan, now, width):
         if block.get('needs'):
             out.append(Line().add('   needs  ', 'bad').add(clean(block.get('needs'), 200), 'bad'))
     out.append(Line())
-    out.append(Line().add(' Group (%d)' % len(plan.members), 'section'))
+    out.append(Line().add(' %s (%d)' % ('Checkout' if plan.pending else 'Group', len(plan.members)), 'section'))
     if not plan.members:
-        out.append(Line().add('   nobody on the map works on this plan', 'dim'))
+        out.append(Line().add('   no agent on the map is in its checkout' if plan.pending
+                              else '   nobody on the map works on this plan', 'dim'))
     acct = account_column(a for _, a in plan.members)
     for role, a in plan.members:
         out.append(agent_cells(a, now, width, role, acct))
@@ -1296,7 +1365,7 @@ class App(object):
                 self.lines.append(fit_line(Line().add('  ◌ ' + hint, 'dim'), width))
             self.place_selection()
         elif self.mode == 'plan':
-            plan = self.index.plan_by_key.get(self.target[1]) if self.index else None
+            plan = self.index.all_plans.get(self.target[1]) if self.index else None
             self.lines = render_plan(plan, now, width) if plan else [
                 fit_line(Line().add('  this plan is no longer on the map', 'dim'), width)]
         elif self.mode == 'agent':
@@ -1463,7 +1532,7 @@ class App(object):
             if self.mode == 'list' and self.lines and self.sel < len(self.lines):
                 self.open(self.lines[self.sel].target)
             elif self.mode == 'plan':
-                plan = self.index.plan_by_key.get(self.target[1]) if self.index else None
+                plan = self.index.all_plans.get(self.target[1]) if self.index else None
                 if plan and plan.members:
                     self.open(('agent', plan.members[0][1].key))
         elif key == 'f' and self.mode == 'agent':

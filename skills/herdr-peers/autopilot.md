@@ -1137,14 +1137,21 @@ The map also carries each machine's pending plans (§5.5), with or without
 `--adopt`: a plan that is not finished and that no lead record names is
 listed with a mark that it has **no lead record**, its progress and current
 task, the time its state last changed, whether it is approved, began and
-tracked, and the agents of its checkout. On the daemon's machine it carries
-its detail like any open plan; the copies left on other machines carry none
-(identity, class, progress, counts, current task and addresses only).
-`herdr-peers fleet` prints them. In `fleet ui` a pending plan is **Active**
-while an agent of its checkout is working, **Attention** when it began, its
-state changed in the last 24 hours and nobody is working on it, and
-**Waiting** otherwise. A map written by an older daemon has no pending
-plans and is drawn as before; no led plan changes its view.
+tracked, and the agents of its checkout — the ones on the map: an agent
+outside `--scope` is never named. On the daemon's machine it carries its
+detail like any open plan; the copies left on other machines carry none
+(identity, class, progress, counts, current task and pane ids only).
+`herdr-peers fleet` prints them (`pending <plan> … no lead record`). In
+`fleet ui` a pending plan carries the badge `PENDING` and one line —
+`∅ no lead record · began · approved · state changed 3h ago` — and its group
+is the agents of its checkout. It is **Active** while an agent of its
+checkout is working, **Attention** when it began, its state changed in the
+last 24 hours and nobody is working on it, and **Waiting** otherwise. The
+header's plan counts (`1 need you · 5 running`) count led plans, as before;
+the view counts include pending plans. A queued plan that is also pending
+is listed once, as the pending plan, with its place in the queue. A map
+with no pending plan — or one written by an older daemon — is drawn exactly
+as before; no led plan changes its view.
 
 ### The views: one facet model in every grouping
 
@@ -1154,9 +1161,9 @@ need me, is it moving, is it waiting, is it done.
 
 | View | Plans | Agents (by repository or machine) | Queue items |
 | --- | --- | --- | --- |
-| **Attention** | something you can act on now: blocked; situation `plan_stalled`, `plan_no_lead`, `plan_blocked` or a moved lead; or open with **no movement for 24 h** (its `state.json` unchanged, shown as `◷ no movement for 2d 4h`) | waiting at a question or approval, a state the map could not read, and (by machine) a machine that did not answer | queued with a reason that blocks it (`no lead named`, `not approved`, …) |
-| **Active** | open and moving | working | started |
-| **Waiting** | queued, not started (also a queued plan with no lead record yet, as `QUEUED`) | free (idle or done) | queued: ready, or waiting its turn (`waiting for …`, `another plan …`) |
+| **Attention** | something you can act on now: blocked; situation `plan_stalled`, `plan_no_lead`, `plan_blocked` or a moved lead; or open with **no movement for 24 h** (its `state.json` unchanged, shown as `◷ no movement for 2d 4h`); or a pending plan that began, changed in the last 24 h, and has nobody working in its checkout | waiting at a question or approval, a state the map could not read, and (by machine) a machine that did not answer | queued with a reason that blocks it (`no lead named`, `not approved`, …) |
+| **Active** | open and moving; a pending plan while an agent of its checkout works | working | started |
+| **Waiting** | queued, not started (also a queued plan with no lead record yet, as `QUEUED`); a pending plan that never began, or whose state has not changed for 24 h, with nobody working on it | free (idle or done) | queued: ready, or waiting its turn (`waiting for …`, `another plan …`) |
 | **Done** | completed | — an agent is never done (always empty) | done or skipped |
 | **All** | everything, unreadable plans last | everything | everything |
 

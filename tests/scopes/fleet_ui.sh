@@ -933,3 +933,110 @@ assert_rc "accounts: the row, the detail, Attention, old readings, hostile value
 assert_eq "(scripted account view checks ran to their end)" "ok" "$OUT"
 
 export XDG_STATE_HOME=$UI_XDG_STATE
+
+# --- pending plans: no lead record; Active, Attention or Waiting by what their checkout does -----
+run python3 - "$UI_SCRIPTS" <<'PY'
+import json, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import fleet_ui as ui, fleet_report
+
+NOW = 2_000_000_000.0
+def ts(ago): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - ago))
+def arow(pane, state, plans=(), repo='/src/app'):
+    return {'pane': pane, 'kind': 'claude', 'state': state, 'cwd': repo, 'repo_root': repo,
+            'branch': 'main', 'title': '', 'state_since': None, 'plans': [{'plan': p, 'role': r} for p, r in plans]}
+def prow(pid, cls='open', lead='local:w1:p1'):
+    return {'plan': pid, 'class': cls, 'lead': lead, 'epoch': 1, 'succession': [], 'lanes': [],
+            'repo_root': '/src/app', 'blocker_class': None, 'situation': None, 'tasks_done': 1,
+            'tasks_total': 3, 'current_task': None, 'detail': None, 'progress': None, 'updated_at': None,
+            'state_updated_at': ts(60)}
+def pend(pid, panes=(), began=True, moved=3600, repo='/src/left', **kw):
+    return dict({'plan': pid, 'repo_root': repo, 'class': 'open', 'blocker_class': None,
+                 'progress': '0123456789abcdef', 'state_updated_at': ts(moved), 'tasks_done': 2, 'tasks_total': 5,
+                 'current_task': {'id': 'T-3', 'title': 'Wire the parser'}, 'approved': True, 'began': began,
+                 'tracked': False, 'panes': list(panes), 'detail': None}, **kw)
+def fleet(pending, queues=()):
+    return {'schema': 'herdr-peers/fleet-v1', 'generated_at': ts(5), 'daemon': {}, 'machines': [
+        {'machine': 'local', 'label': 'Mac', 'agents_state': 'ok', 'plans_state': 'ok',
+         'agents': [arow('w1:p1', 'working', [('P_led', 'lead')]), arow('w2:p1', 'working', repo='/src/left'),
+                    arow('w2:p2', 'idle', repo='/src/left'), arow('w3:p1', 'idle', repo='/src/quiet')],
+         'plans': [prow('P_led')], 'queues': list(queues), 'pending': pending}]}
+F = fleet([pend('P_worked', ['w2:p1', 'w2:p2']), pend('P_recent', ['w3:p1'], repo='/src/quiet'),
+           pend('P_orphan', []), pend('P_old', [], moved=3 * 86400), pend('P_notbegun', ['w3:p1'], began=False,
+                                                                             repo='/src/quiet'),
+           pend('P_blocked', [], **{'class': 'blocked'})])
+assert fleet_report.valid_fleet(F)
+ix = ui.Index(F)
+by = dict((p.plan, p) for p in ix.pending)
+facet = lambda name: ui.plan_facet(by[name], NOW)
+assert facet('P_worked') == 'active', 'an agent of its checkout works'
+assert facet('P_recent') == 'attention', 'began, changed in the last 24 hours, and its one agent is idle'
+assert facet('P_orphan') == 'attention', 'began, recent, nobody in its checkout'
+assert facet('P_old') == 'waiting', 'unchanged for more than 24 hours'
+assert facet('P_notbegun') == 'waiting', 'never begun'
+assert facet('P_blocked') == 'attention'
+edge = ui.Index(fleet([pend('P_edge', [], moved=ui.STALE_PLAN_AFTER), pend('P_past', [], moved=ui.STALE_PLAN_AFTER + 1)]))
+e = dict((p.plan, p) for p in edge.pending)
+assert ui.plan_facet(e['P_edge'], NOW) == 'attention' and ui.plan_facet(e['P_past'], NOW) == 'waiting'
+assert ui.plan_facet(by['P_recent'], None) == 'waiting', 'with no clock nothing is called recent'
+# the led plan keeps its view, its key and its count
+assert ix.plan_by_key['local/P_led'].pending is False and ui.plan_facet(ix.plan_by_key['local/P_led'], NOW) == 'active'
+assert [p.plan for p in ix.plans] == ['P_led'] and ix.counts()[1] == {'open': 1, 'needs_you': 0, 'completed': 0}, \
+    'the header counts led plans, as before'
+assert not any(p.needs_you for p in ix.pending)
+counts = ui.facet_counts(ix, 'plan', '', NOW)
+assert (counts['active'], counts['attention'], counts['waiting'], counts['all']) == (2, 3, 2, 7), counts
+# the agents of the checkout are its group; a pane the map does not list is not invented
+assert [a.pane for _, a in by['P_worked'].members] == ['w2:p1', 'w2:p2']
+ghost = ui.Index(fleet([pend('P_ghost', ['w9:p9'])]))
+assert ghost.pending[0].members == []
+# rendering: the mark, the progress, the current task, the agents; exact width
+groups = ui.build_view(ix, 'plan', '', 'all', NOW)
+keys = [g.key for g in groups if g.kind == 'plan']
+assert 'local/P_worked@/src/left' in keys and 'local/P_led' in keys, keys
+for width in (60, 100, 200):
+    lines = ui.render_list(groups, NOW, width)
+    assert all(ui.width_of(l.text()) <= width for l in lines), width
+text = '\n'.join(l.text() for l in ui.render_list(groups, NOW, 140))
+assert 'PENDING' in text and 'no lead record' in text and '2/5' in text and 'Wire the parser' in text, text
+assert 'no agent on the map is in its checkout' in text and 'state changed 1h' in text, text
+focus = '\n'.join(l.text() for l in ui.render_list(ui.build_view(ix, 'plan', '', ui.FOCUS, NOW), NOW, 140))
+assert 'P_worked' in focus and 'P_orphan' in focus and 'P_old' not in focus and 'P_notbegun' not in focus
+waiting = '\n'.join(l.text() for l in ui.render_list(ui.build_view(ix, 'plan', '', 'waiting', NOW), NOW, 140))
+assert 'P_old' in waiting and 'P_notbegun' in waiting and 'P_worked' not in waiting
+detail = '\n'.join(l.text() for l in ui.render_plan(by['P_orphan'], NOW, 120))
+assert 'PENDING' in detail and 'no lead record' in detail and 'Checkout (0)' in detail and 'epoch' not in detail, detail
+assert ix.all_plans['local/P_orphan@/src/left'] is by['P_orphan'], 'a pending plan opens like any plan'
+# two repositories with a plan of the same name are two plans
+twin = ui.Index(fleet([pend('P_same', [], repo='/a'), pend('P_same', [], repo='/b')]))
+assert len(set(p.key for p in twin.pending)) == 2
+# a queued plan that is also pending is listed once, as the pending plan, with its place
+q = [{'repo_root': '/src/left', 'parallel': False, 'invalid': False, 'items': [
+    {'plan': 'P_orphan', 'state': 'queued', 'after': None, 'lead': None, 'ready': False, 'blocked_reason': 'no lead named'}]}]
+ixq = ui.Index(fleet([pend('P_orphan', [])], q))
+units = [(k, getattr(p, 'plan', None)) for f, k, p in ui._plan_units(ixq, '', NOW)]
+assert units.count(('plan', 'P_orphan')) == 1 and not [u for u in units if u[0] == 'queued'], units
+# a map without pending plans renders exactly as before
+with_none = fleet([]); without = fleet([]); del without['machines'][0]['pending']
+a = [l.text() for l in ui.render_list(ui.build_view(ui.Index(with_none), 'plan', '', 'all', NOW), NOW, 120)]
+b = [l.text() for l in ui.render_list(ui.build_view(ui.Index(without), 'plan', '', 'all', NOW), NOW, 120)]
+assert a == b and ui.Index(without).pending == []
+# hostile text in a pending plan is cleaned; a malformed entry never takes the watcher down
+evil = ui.Index(fleet([pend('P_evil', [], current_task={'id': 'T-1', 'title': 'a\x1b[2Jb‮c'}), 'nope', {'plan': 5}]))
+out = '\n'.join(l.text() for l in ui.render_list(ui.build_view(evil, 'plan', '', 'all', NOW), NOW, 120))
+assert '\x1b' not in out and '‮' not in out
+# the budget holds with pending plans: 1000 agents and 64 pending plans indexed, grouped and rendered
+big = fleet([pend('P_%03d' % n, ['w%d:p1' % (n % 50)], repo='/src/r%d' % (n % 50)) for n in range(64)])
+big['machines'][0]['agents'] = [arow('w%d:p%d' % (n % 50, n // 50 + 1), 'working' if n % 3 else 'idle',
+                                     repo='/src/r%d' % (n % 50)) for n in range(1000)]
+t = time.perf_counter()
+ix = ui.Index(big)
+lines = ui.render_list(ui.build_view(ix, 'plan', '', 'all', NOW), NOW, 160)
+ui.facet_counts(ix, 'plan', '', NOW)
+spent = time.perf_counter() - t
+assert spent < 0.5, spent
+print('ok')
+PY
+assert_rc "pending plans: marked, Active while their checkout works, Attention when begun, recent and idle, Waiting otherwise" 0
+assert_eq "(scripted pending view checks ran to their end)" "ok" "$OUT"

@@ -2128,10 +2128,20 @@ class PlanLoop(object):
                                           'lead': it.get('lead'), 'ready': it['ready'],
                                           'blocked_reason': it.get('blocked_reason')}
                                          for it in q.get('items') or []]})
-            machines.append({'machine': machine, 'label': self.io.label(machine),
-                             'agents_state': 'unknown' if rows is None else 'ok',
-                             'plans_state': info.get('state') or 'unknown',
-                             'agents': agents, 'plans': plans, 'queues': queues})
+            # The plans no lead record names (shown always; acted on only with --adopt).
+            # Their checkout's agents are named only when they are on the map.
+            mapped = set(a['pane'] for a in agents)
+            pending = []
+            for p in report.get('pending') or []:
+                pending.append(dict((k, p.get(k)) for k in PENDING_MAP_KEYS))
+                pending[-1]['panes'] = [x for x in p.get('panes') or [] if x in mapped]
+            entry = {'machine': machine, 'label': self.io.label(machine),
+                     'agents_state': 'unknown' if rows is None else 'ok',
+                     'plans_state': info.get('state') or 'unknown',
+                     'agents': agents, 'plans': plans, 'queues': queues}
+            if pending:   # a map without pending plans is the map it always was
+                entry['pending'] = pending
+            machines.append(entry)
         daemon = dict(self.io.identity())
         daemon['brain'] = self.ap.brain.status(now) if self.ap.brain is not None else None
         body = {'schema': FLEET_SCHEMA, 'daemon': daemon, 'machines': machines}
@@ -2144,7 +2154,7 @@ class PlanLoop(object):
             if len(text.encode('utf-8')) > MAP_MAX_BYTES:
                 # Too big for the map: plan details go first; the rest of the map stays.
                 for m in body['machines']:
-                    for p in m['plans']:
+                    for p in m['plans'] + m.get('pending', []):
                         p['detail'] = None
                 text = json.dumps(body, sort_keys=True)
                 if not self.too_large:
@@ -2161,6 +2171,11 @@ MAP_MAX_BYTES = 2 * 1024 * 1024 - 4096   # under the store's 2 MB cap, with room
 REMOTE_PLAN_KEYS = ('plan', 'class', 'blocker_class', 'progress', 'lead', 'lanes', 'succession',
                     'epoch', 'updated_at', 'state_updated_at', 'unreadable_reason', 'revived', 'repo_root', 'situation',
                     'tasks_done', 'tasks_total', 'current_task')
+
+
+PENDING_MAP_KEYS = ('plan', 'repo_root', 'class', 'blocker_class', 'progress', 'state_updated_at',
+                    'tasks_done', 'tasks_total', 'current_task', 'approved', 'began', 'tracked',
+                    'panes', 'detail')
 
 
 def aged_account(account, seconds):
@@ -2393,7 +2408,8 @@ def remote_copy(body):
     """The map as it is left on other machines: plan content stays on the
     daemon's machine. Per plan its identity, class, blocker class, progress
     digest and counts, current task, addresses, epoch, update time and
-    repository root — never its detail (summary, task list, blocker text);
+    repository root — never its detail (summary, task list, blocker text),
+    and the same for a pending plan;
     per agent no session title, no working directory and no profile name (the
     account keeps its kind, provider, posture and the usage reading)."""
     out = dict(body, machines=[])
@@ -2408,7 +2424,10 @@ def remote_copy(body):
             account = a.get('account')
             agents.append(dict(a, title=None, cwd=None,
                                account=dict(account, profile=None) if isinstance(account, dict) else None))
-        out['machines'].append(dict(m, plans=plans, agents=agents))
+        copy = dict(m, plans=plans, agents=agents)
+        if m.get('pending'):   # the same rule: identity, progress and addresses, never the detail
+            copy['pending'] = [dict(p, detail=None) for p in m['pending']]
+        out['machines'].append(copy)
     return out
 
 

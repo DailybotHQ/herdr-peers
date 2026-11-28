@@ -304,3 +304,105 @@ assert_rc "the report runs as python3 - for another machine's daemon" 0
 assert_contains "with its pending list" "$OUT" '"pending": []'
 assert_eq "neither wrote the known-repositories file" "" \
   "$(find "$HOME" "$WORK/empty" -name 'known-repos.json*' 2>/dev/null)"
+
+# --- the map carries pending plans; the copies left on other machines carry no detail -------------
+run python3 - "$PD_SCRIPTS" "$WORK" <<'PY'
+import json, os, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import autopilot, fleet_report as F
+now = [1000.0]
+class IO(object):
+    self_machine = None
+    def __init__(self): self.rows, self.report, self.sent, self.events, self.log, self.saved = [], None, [], [], [], None
+    def sources(self): return ['local']
+    def agents(self, m): return [dict(r) for r in self.rows]
+    def read(self, m, p): return ''
+    def state(self, m, p): return 'idle'
+    def keys(self, *a): return True
+    def prompt(self, m, p, t): self.sent.append((p, t)); return True
+    def record(self, addr, kind, choice, outcome, dry, plan=None): self.log.append((outcome, choice.cls, plan))
+    def warn(self, a, e): raise e
+    def label(self, m): return m
+    def identity(self): return {'pane': 'w9:p9', 'local_is': None, 'server': 'abc'}
+    def plans(self, m, panes, f): return 'ok', self.report
+    def save_fleet(self, t): self.saved = t
+    def load_fleet(self): return None
+    def event(self, e, dry): self.events.append((e['event'], e['plan']))
+row = lambda pane, state='idle', **kw: dict({'pane': pane, 'state': state, 'agent': 'claude', 'seq': 1, 'turn': 1,
+                                             'you': False, 'cwd': '/r'}, **kw)
+DETAIL = {'title': 'Left behind', 'tasks': [{'id': 'T-1', 'title': 'First', 'status': 'completed'},
+                                            {'id': 'T-2', 'title': 'Second', 'status': 'pending'}],
+          'tasks_from': 0, 'blocker': None, 'summary': ['Goal: finish it'], 'summary_at': '2026-11-28T10:00:00Z'}
+def pend(pid, **kw):
+    return dict({'plan': pid, 'repo_root': '/r', 'plan_dir': '/r/.dwp/plans/%s' % pid, 'class': 'open',
+                 'blocker_class': None, 'progress': '0123456789abcdef', 'state_updated_at': '2026-11-28T10:00:00Z',
+                 'tasks_done': 1, 'tasks_total': 2, 'current_task': {'id': 'T-2', 'title': 'Second'},
+                 'approved': True, 'began': True, 'tracked': False, 'panes': ['w1:p2', 'w1:p7'], 'detail': DETAIL}, **kw)
+io = IO()
+ap = autopilot.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0)
+io.rows = [row('w1:p2'), row('w1:p7', in_scope=False)]
+io.report = {'plans': [], 'agents': [{'pane': 'w1:p2', 'cwd': '/r', 'repo_root': '/r', 'branch': None}],
+             'queues': [], 'pending': [pend('PLAN_5_left')]}
+ap.run_pass()
+m = json.loads(io.saved)
+assert F.valid_fleet(m), m
+got = m['machines'][0]['pending']
+assert len(got) == 1 and got[0]['plan'] == 'PLAN_5_left' and got[0]['repo_root'] == '/r', got
+assert got[0]['tasks_done'] == 1 and got[0]['tasks_total'] == 2 and got[0]['current_task']['title'] == 'Second'
+assert got[0]['approved'] is True and got[0]['began'] is True and got[0]['tracked'] is False
+assert got[0]['panes'] == ['w1:p2'], 'only the agents on the map are named: never one out of scope'
+assert got[0]['detail'] == DETAIL and 'plan_dir' not in got[0], got[0]
+assert io.sent == [] and io.events == [], 'showing a pending plan prompts nobody and tells nobody'
+assert not any('adopt' in (c or '') for _, c, _ in io.log), io.log
+far = autopilot.remote_copy(m)
+there = far['machines'][0]['pending'][0]
+assert there['detail'] is None and there['progress'] == '0123456789abcdef' and there['panes'] == ['w1:p2'], there
+assert 'Left behind' not in json.dumps(far) and 'Goal: finish it' not in json.dumps(far), 'no plan content leaves'
+assert F.valid_fleet(far)
+json.dump(m, open(os.path.join(sys.argv[2], 'fleet-pending.json'), 'w'))
+json.dump(far, open(os.path.join(sys.argv[2], 'fleet-pending-remote.json'), 'w'))
+# a map without pending plans is the map it always was
+io.report = dict(io.report, pending=[])
+now[0] += 400; ap.run_pass()
+assert 'pending' not in json.loads(io.saved)['machines'][0]
+io.report = dict((k, v) for k, v in io.report.items() if k != 'pending')
+now[0] += 400; ap.run_pass()
+assert 'pending' not in json.loads(io.saved)['machines'][0], 'a report of an older helper'
+# valid_fleet refuses a malformed pending list
+good = m['machines'][0]['pending'][0]
+for label, bad in (('not a list', {'a': 1}), ('an entry that is no object', ['x']), ('no plan id', [dict(good, plan=None)]),
+                   ('a class that is no string', [dict(good, **{'class': 5})]),
+                   ('approved as a word', [dict(good, approved='yes')]), ('began as a number', [dict(good, began=1)]),
+                   ('tracked as a word', [dict(good, tracked='no')]), ('panes that are no strings', [dict(good, panes=[1])]),
+                   ('counts as words', [dict(good, tasks_done='1')]), ('a current task of another shape', [dict(good, current_task='T-2')]),
+                   ('a detail of another shape', [dict(good, detail={'title': 5})]),
+                   ('too many', [dict(good, plan='P%d' % n) for n in range(F.MAX_PENDING + 1)])):
+    doc = json.loads(json.dumps(m)); doc['machines'][0]['pending'] = bad
+    assert not F.valid_fleet(doc), label
+print('ok')
+PY
+assert_rc "pending plans are on the map with their progress and the agents of their checkout; remote copies carry no detail" 0
+assert_eq "(scripted pending map checks ran to their end)" "ok" "$OUT"
+run python3 "$ROOT/tests/tools/validate_records.py" --doc "$ROOT/docs/schema/fleet-v1.json" "$WORK/fleet-pending.json"
+assert_rc "a map with a pending plan validates against fleet-v1" 0
+run python3 "$ROOT/tests/tools/validate_records.py" --doc "$ROOT/docs/schema/fleet-v1.json" "$WORK/fleet-pending-remote.json"
+assert_rc "and so does the copy left on other machines" 0
+
+# `herdr-peers fleet` prints them.
+PD_XDG_STATE=$XDG_STATE_HOME
+export XDG_STATE_HOME="$WORLD/xdg-state"
+mkdir -p "$XDG_STATE_HOME/herdr-peers"
+cp "$WORK/fleet-pending.json" "$XDG_STATE_HOME/herdr-peers/fleet.json"
+run "$HELPER" fleet
+assert_rc "fleet with a pending plan exits 0" 0
+assert_contains "fleet prints the pending plan" "$OUT" "pending PLAN_5_left"
+assert_contains "marked as having no lead record" "$OUT" "no lead record"
+assert_contains "with its progress" "$OUT" "1/2 tasks"
+assert_contains "its current task" "$OUT" "now: Second"
+assert_contains "and the agents of its checkout" "$OUT" "agents: w1:p2"
+run "$HELPER" fleet ui --snapshot --filter all --width 120
+assert_rc "fleet ui --snapshot with a pending plan exits 0" 0
+assert_contains "the watcher shows it as pending" "$OUT" "PENDING"
+assert_contains "and says it has no lead record" "$OUT" "no lead record"
+export XDG_STATE_HOME="$PD_XDG_STATE"

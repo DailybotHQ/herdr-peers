@@ -998,27 +998,58 @@ def valid_fleet(doc):
             if cur is not None and not (isinstance(cur, dict) and _str(cur.get('id'))
                                         and _str(cur.get('title'))):
                 return False
-            d = p.get('detail')
-            if d is None:
-                continue
-            if not isinstance(d, dict) or not _str(d.get('title')) or not _str(d.get('summary_at')):
+            if not _fleet_detail(p.get('detail')):
                 return False
-            if not isinstance(d.get('tasks', []), list) or not all(
-                    isinstance(t, dict) and _str(t.get('id')) and _str(t.get('title'))
-                    and _str(t.get('status')) for t in d.get('tasks', [])):
+        pending = m.get('pending', [])   # absent on a map with no pending plan, or an older daemon's
+        if not isinstance(pending, list) or len(pending) > MAX_PENDING:
+            return False
+        for p in pending:
+            if not isinstance(p, dict) or not isinstance(p.get('plan'), str):
                 return False
-            summary = d.get('summary')
-            if summary is not None and not (isinstance(summary, list)
-                                            and all(isinstance(x, str) for x in summary)):
+            if not all(_str(p.get(k)) for k in ('class', 'repo_root', 'blocker_class', 'progress',
+                                                 'state_updated_at')):
                 return False
-            b = d.get('blocker')
-            if b is not None and not (isinstance(b, dict) and _str(b.get('reason'))
-                                      and _str(b.get('needs'))):
+            for k in ('tasks_done', 'tasks_total'):
+                v = p.get(k)
+                if v is not None and (not isinstance(v, int) or isinstance(v, bool)):
+                    return False
+            cur = p.get('current_task')
+            if cur is not None and not (isinstance(cur, dict) and _str(cur.get('id'))
+                                        and _str(cur.get('title'))):
                 return False
-            first = d.get('tasks_from', 0)
-            if not isinstance(first, int) or isinstance(first, bool):
+            if p.get('approved') not in (True, False, None) \
+                    or not isinstance(p.get('began', False), bool) \
+                    or not isinstance(p.get('tracked', False), bool):
+                return False
+            panes = p.get('panes', [])
+            if not isinstance(panes, list) or len(panes) > MAX_LIST \
+                    or not all(isinstance(x, str) for x in panes):
+                return False
+            if not _fleet_detail(p.get('detail')):
                 return False
     return True
+
+
+def _fleet_detail(d):
+    """A plan detail as the map carries it (a led plan's or a pending one's), or None."""
+    if d is None:
+        return True
+    if not isinstance(d, dict) or not _str(d.get('title')) or not _str(d.get('summary_at')):
+        return False
+    if not isinstance(d.get('tasks', []), list) or not all(
+            isinstance(t, dict) and _str(t.get('id')) and _str(t.get('title'))
+            and _str(t.get('status')) for t in d.get('tasks', [])):
+        return False
+    summary = d.get('summary')
+    if summary is not None and not (isinstance(summary, list)
+                                    and all(isinstance(x, str) for x in summary)):
+        return False
+    b = d.get('blocker')
+    if b is not None and not (isinstance(b, dict) and _str(b.get('reason'))
+                              and _str(b.get('needs'))):
+        return False
+    first = d.get('tasks_from', 0)
+    return isinstance(first, int) and not isinstance(first, bool)
 
 
 def read_fleet(root=None):

@@ -3608,6 +3608,23 @@ def cmd_fleet(args):
                 ('  now: %s' % safe(current.get('title') or current.get('id'))[:60])
                 if (current.get('title') or current.get('id')) else '',
                 ('  [%s]' % safe(plan['situation'])) if plan.get('situation') else ''))
+        for plan in machine.get('pending') or []:
+            if not isinstance(plan, dict):
+                continue
+            done, total = plan.get('tasks_done'), plan.get('tasks_total')
+            current = plan.get('current_task') or {}
+            facts = [word for word, on in (('began', plan.get('began') is True),
+                                           ('approved', plan.get('approved') is True),
+                                           ('not approved', plan.get('approved') is False),
+                                           ('tracked by git', plan.get('tracked') is True)) if on]
+            panes = [safe(x) for x in plan.get('panes') or [] if isinstance(x, str)]
+            print('  pending %-38s %-10s no lead record%s%s%s  agents: %s  %s' % (
+                safe(plan.get('plan'))[:38], safe(plan.get('class')),
+                ('  %s/%s tasks' % (done, total)) if isinstance(done, int) and isinstance(total, int) else '',
+                ('  now: %s' % safe(current.get('title') or current.get('id'))[:60])
+                if (current.get('title') or current.get('id')) else '',
+                ('  [%s]' % ', '.join(facts)) if facts else '',
+                ', '.join(panes) if panes else 'none', safe(plan.get('repo_root') or '-')))
         for queue in machine.get('queues') or []:
             if not isinstance(queue, dict):
                 continue
