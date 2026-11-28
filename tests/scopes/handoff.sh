@@ -32,7 +32,7 @@ class IO(object):
         self.reports = {'local': {'plans': [], 'agents': [], 'queues': []}}
         self.machines = ['local']
         self.hlog, self.rlog = [], []          # the two private launch logs, as a restart finds them
-        self.log_ok = self.note_ok = self.marks_ok = self.ready = True
+        self.log_ok = self.note_ok = self.marks_ok = self.ready = self.report_ok = self.mark_ok = True
         self.marks, self.refreshes = [], []     # the private marks file; what the kit was asked to refresh
         self.launched, self.released, self.paths, self.checked = [], [], [], []
         self.files = {}                         # path -> what the helper's file check says
@@ -53,7 +53,10 @@ class IO(object):
     def warn(self, a, e): raise e
     def label(self, m): return m
     def identity(self): return {}
-    def plans(self, m, panes, f): return 'ok', self.reports.get(m) or {'plans': [], 'agents': [], 'queues': []}
+    def plans(self, m, panes, f):
+        if not self.report_ok:
+            return 'unknown', None
+        return 'ok', self.reports.get(m) or {'plans': [], 'agents': [], 'queues': []}
     def save_fleet(self, t): self.saved = t
     def load_fleet(self): return None
     def event(self, e, dry): self.events.append((e['event'], e['plan'], e['lead'], e['machine']))
@@ -75,7 +78,10 @@ class IO(object):
             return False
         self.hlog.append((when, addr)); self.order.append('note ' + addr); return True
     def handoff_marks(self): return list(self.marks) if self.marks_ok else None
-    def handoff_mark(self, when, what, addr): self.marks.append((when, what, addr)); return True
+    def handoff_mark(self, when, what, addr):
+        if not self.mark_ok:
+            return False
+        self.marks.append((when, what, addr)); return True
     def handoff_ready(self, pane, cwd, profile):
         if not self.ready:
             raise RuntimeError('not a directory')
@@ -217,12 +223,12 @@ assert prompts_to(io, 'w1:p2') == [A.NUDGE_TEXT] and io.launched == [], io.sent
 
 # 2. No record carries a screen or a file: only fixed words, a verdict, a plan id, an address.
 WORDS = ('low', 'critical', 'handoff', 'launch', 'launch_log', 'start_timeout', 'handoff_timeout',
-         'handoff_refused', 'prompt_failed', 'unlaunchable', 'agent_changed')
+         'handoff_refused', 'prompt_failed', 'unlaunchable', 'agent_changed', 'marks_untrusted', 'mark_write')
 def fixed_words(io):
     for outcome, cls, why, pl, addr in io.log:
         if 'handoff' in cls or cls == 'agent_handed_off':
             assert why in WORDS and (pl is None or A.HANDOFF_PLAN_RE.fullmatch(pl)), (cls, why, pl)
-            assert addr.startswith('local:') and A.HANDOFF_PANE_RE.fullmatch(addr[6:]), addr
+            assert addr == 'local:-' or (addr.startswith('local:') and A.HANDOFF_PANE_RE.fullmatch(addr[6:])), addr
 
 # 3. The old agent leads an open plan: the one prompt also names `lead handover` to the new
 #    pane, with the plan's id; afterwards the daemon sends it no loop prompt either.
@@ -637,7 +643,7 @@ io.marks.append((now[0], 'launched', NEW))
 step(ap); step(ap); turn_ends(io, 'w9:p1')
 for _ in range(4):
     step(ap)
-assert io.launched == [] and io.order == [] and NEW not in ap.plans.launched, 'held by the marks file alone'
+assert io.launched == [] and io.order == [], 'a mark written by another daemon is read at every pass'
 
 # M3: the handed-off mark is persisted: a restarted daemon does not nudge the old pane back into the work.
 io, ap = world()
@@ -670,16 +676,71 @@ step(ap); step(ap); turn_ends(io)
 for _ in range(5):
     step(ap)
 assert io.launched == [] and io.order == [], io.order
-assert [o for o in io.log if o[1] == 'handoff_failed'] == [('left', 'handoff_failed', 'launch_log', None, OLD)], io.log
+assert [o for o in io.log if o[1] == 'handoff_failed'] == [
+    ('left', 'handoff_failed', 'marks_untrusted', None, 'local:-'), ('left', 'handoff_failed', 'launch_log', None, OLD)], io.log
+# 4b: with marks it cannot trust the daemon cannot know who handed off: said once, and until the file is
+# trusted or removed no pane of its own machine is nudged or loop-prompted. Other machines are as before.
+io = IO()
+io.marks_ok = False
+io.machines = ['local', 'far']
+io.rows = [row('w1:p2', 'idle')]
+io.screens['w1:p2'] = ASKING
+io.reports['local']['plans'] = [plan()]
+told = []
+real_prompt = io.prompt
+io.prompt = lambda m, p, t: (told.append((m, t)), real_prompt(m, p, t))[1]
+def new_turn(io):
+    for r in io.rows:
+        r['turn'] += 1; r['seq'] += 1
+_, ap = fresh(io, catch_up=True)
+assert ap.hush_local, 'known before the first pass'
+step(ap); new_turn(io); step(ap, 400)
+assert told and set(m for m, _t in told) == {'far'}, ('only the other machine is nudged', told)
+assert [o for o in io.log if o[1] == 'handoff_failed'] == [('left', 'handoff_failed', 'marks_untrusted', None, 'local:-')], 'said once'
+# the same fleet with marks it can trust does nudge and loop-prompt the local pane (the silence is the rule's)
+io2 = IO(); io2.machines, io2.rows = ['local', 'far'], [row('w1:p2', 'idle')]
+io2.screens['w1:p2'] = ASKING
+io2.reports['local']['plans'] = [plan()]
+told2 = []
+real2 = io2.prompt
+io2.prompt = lambda m, p, t: (told2.append((m, t)), real2(m, p, t))[1]
+_, apc = fresh(io2, catch_up=True)
+step(apc); new_turn(io2); step(apc, 400)
+assert 'local' in set(m for m, _t in told2), told2
+# ...and no loop prompt either: an idle local lead of an open plan is left alone, and is prompted once trusted
+iol = IO(); iol.marks_ok = False
+iol.rows = [row('w1:p2', 'idle')]; iol.screens['w1:p2'] = READY
+iol.reports['local']['plans'] = [plan()]
+_, apl = fresh(iol)
+step(apl); step(apl); step(apl)
+assert iol.sent == [], ('no loop prompt while the marks cannot be trusted', iol.sent)
+iol.marks_ok = True
+step(apl); step(apl)
+assert prompts_to(iol, 'w1:p2') == [A.LOOP_TEXT % 'P1'], iol.sent
+# trusted (or removed) again: local panes are treated as any pane from the next pass on
+io.marks_ok = True
+new_turn(io); step(ap, A.NUDGE_WINDOW + 1)
+assert not ap.hush_local
+new_turn(io); step(ap, 400)
+assert 'local' in set(m for m, _t in told), told
+# 4a: a mark that cannot be written is recorded once; the handoff goes on, held by the daemon's memory
+io, ap = world()
+io.mark_ok = False
+step(ap); step(ap); turn_ends(io); step(ap); new_up(io); step(ap)
+io.files[io.paths[0]] = 'ok'
+step(ap)
+assert OLD in ap.plans.handed and NEW in ap.plans.launched and io.marks == []
+assert [o for o in io.log if o[2] == 'mark_write'] == [('left', 'handoff_failed', 'mark_write', None, 'local:-')], io.log
+assert not [e for e in io.events if e[0] == 'handoff_failed'], 'a record, not an event'
 
 # M5: before the ask, the old pane must still hold the same agent; a reused pane id is never told to stop.
-for change in ('kind', 'session', 'profile', 'unverified'):
+for change in ('kind', 'profile', 'cli', 'unverified'):
     io, ap = world()
     step(ap); step(ap); turn_ends(io); step(ap); new_up(io)
     if change == 'kind':
         io.rows[0]['agent'] = 'codex'; io.screens['w1:p2'] = 'x\n› \n'
-    elif change == 'session':
-        io.reports['local']['agents'] = []
+    elif change == 'cli':
+        io.reports['local']['agents'] = [agent('w1:p2', acct(cli='codex'))]
     elif change == 'profile':
         io.reports['local']['agents'] = [agent('w1:p2', acct(profile='@other'))]
     else:
@@ -689,6 +750,42 @@ for change in ('kind', 'session', 'profile', 'unverified'):
     assert io.released == [('claude', '@spare', 'w9')] and ('left', 'handoff_failed', 'agent_changed', None, OLD) in io.log, change
     step(ap); step(ap)
     assert prompts_to(io, 'w1:p2') == [], 'never asked: no cancellation either'
+
+# ...but "the kit could not say" is not "another agent is there": a pass without the session row (one slow
+# `ak ps`), or without a usable report, is waited out — nothing is asked meanwhile, and no cap is thrown away.
+for gap in ('no session row', 'an account the daemon refuses', 'no report'):
+    io, ap = world()
+    good = io.reports['local']['agents']
+    step(ap); step(ap); turn_ends(io); step(ap); new_up(io)
+    if gap == 'no session row':
+        io.reports['local']['agents'] = []
+    elif gap == 'an account the daemon refuses':
+        io.reports['local']['agents'] = [agent('w1:p2', dict(acct(), extra='x'))]
+    else:
+        io.report_ok = False
+        ap.plans.machines['local']['state'] = 'unknown'
+    step(ap); step(ap)
+    assert io.sent == [] and io.released == [] and OLD in ap.plans.handoffs, (gap, io.sent, io.log)
+    assert 'handoff_failed' not in classes(io), (gap, io.log)
+    io.reports['local']['agents'], io.report_ok = good, True
+    ap.plans.machines['local'].update(state='ok', report=io.reports['local'])
+    step(ap)
+    assert len(prompts_to(io, 'w1:p2')) == 1 and io.released == [], (gap, 'the kit answered again: asked')
+# ...and that wait is bounded: 15 minutes after the launch the handoff is given up and released.
+for gap in ('no session row', 'no report'):
+    io, ap = world()
+    step(ap); step(ap); turn_ends(io); step(ap); new_up(io)
+    if gap == 'no session row':
+        io.reports['local']['agents'] = []
+    else:
+        io.report_ok = False
+        ap.plans.machines['local']['state'] = 'unknown'
+    step(ap); step(ap, A.HANDOFF_WRITE - 180)
+    assert io.released == [] and io.sent == [], gap
+    step(ap, 121)
+    assert io.released == [('claude', '@spare', 'w9')] and io.sent == [], (gap, io.released)
+    assert ('left', 'handoff_failed', 'handoff_timeout', None, OLD) in io.log and OLD not in ap.plans.handoffs, gap
+    assert ap.plans.handoff_hold == set() or OLD not in ap.plans.handoff_hold, 'the hold on its plan ends with it'
 
 # L1: what can never launch (no real directory, no valid exclusion) is refused before a launch is counted.
 io, ap = world()
@@ -880,7 +977,7 @@ assert workspaces()[-1] == {'verb': 'close', 'args': ['w9']}, workspaces()
 # Freshness: the one refresh command, from values the kit's own rules accept; its answer is dropped.
 os.remove(os.path.join(AK, 'argv.log'))
 assert io.capacity_refresh('claude', '@work') is True
-assert ak_calls() == ['capacity claude @work --max-age 300 --json'] and H.CAPACITY_ARGV == ('--max-age', '300', '--json')
+assert ak_calls() == ['capacity claude @work --max-age 240 --json'] and H.CAPACITY_ARGV == ('--max-age', '240', '--json')
 for kind, profile in (('--json', '@work'), ('claude', '--self'), ('claude', '@Work'), ('cl aude', '@work'),
                       (None, '@work'), ('claude', None), ('claude', '@' + 'x' * 33)):
     assert io.capacity_refresh(kind, profile) is False, (kind, profile)
@@ -1389,7 +1486,7 @@ step(ap)
 assert picks() == [], 'one pass is not two'
 # The kit was asked to refresh each account in use, once, with the one fixed command.
 refreshes = lambda: sorted(c for c in ak_calls() if c.startswith('capacity'))
-assert refreshes() == ['capacity claude @own --max-age 300 --json', 'capacity claude @side --max-age 300 --json'], \
+assert refreshes() == ['capacity claude @own --max-age 240 --json', 'capacity claude @side --max-age 240 --json'], \
     ('two at a time; the third waits for the next pass', refreshes())
 step(ap)
 assert picks() == [] and prompts() == [], 'the agents are working: the daemon waits for their turns to end'
@@ -1480,8 +1577,8 @@ assert len(picks()) == 2, ('two launches this hour already', picks())
 
 # Every account in use was refreshed, none more often than once in five minutes, and nothing else was asked.
 asked = [c for c in ak_calls() if c.startswith('capacity')]
-assert set(asked) <= set('capacity claude %s --max-age 300 --json' % p for p in ('@own', '@side', '@work', '@third')), asked
-assert {'capacity claude @work --max-age 300 --json', 'capacity claude @side --max-age 300 --json'} <= set(asked), asked
+assert set(asked) <= set('capacity claude %s --max-age 240 --json' % p for p in ('@own', '@side', '@work', '@third')), asked
+assert {'capacity claude @work --max-age 240 --json', 'capacity claude @side --max-age 240 --json'} <= set(asked), asked
 assert set(c.split()[0] for c in ak_calls()) == {'ps', 'pick', 'lease', 'capacity'}, 'nothing else reaches the kit'
 # Never: a key into a pane, or a close of anything but the one workspace the daemon gave up.
 calls = herdr_calls()

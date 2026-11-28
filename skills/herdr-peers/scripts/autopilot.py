@@ -741,6 +741,7 @@ class Autopilot(object):
         self.revive = bool(revive)   # human flag --revive: the standing grant for revives
         self.handoff = bool(handoff)  # human flag --handoff: the standing grant for handoffs (§7c)
         self.quiet = set()     # panes never nudged in prose (the brain, a pane in or past a handoff)
+        self.hush_local = False  # the handoff marks cannot be trusted: no local pane is nudged or loop-prompted
         self.plans = PlanLoop(self) if loop else None
         self.brain = BrainKeeper(self, brain) if brain and self.plans else None
 
@@ -939,7 +940,7 @@ class Autopilot(object):
         self.io.prompt(machine, pane, RESUME_TEXT)
 
     def maybe_nudge(self, machine, pane, addr, kind, memo, text, stale):
-        if not self.nudge or addr in self.quiet:
+        if not self.nudge or addr in self.quiet or (self.hush_local and addr.startswith('local:')):
             return
         if stale and not self.catch_up:
             return  # stopped before autopilot started: not ours to restart
@@ -1021,11 +1022,7 @@ class PlanLoop(object):
         if getattr(ap, 'handoff', False):
             # What an earlier daemon handed off or launched stays so across a restart
             # (a private file, read fail-closed): before the first pass can nudge anybody.
-            marks = self.io.handoff_marks()
-            now = ap.clock()
-            for when, what, addr in marks or []:
-                if 0 <= now - when < HANDOFF_EVERY:
-                    (self.handed if what == 'handed' else self.launched)[addr] = when
+            self.handoff_load(ap.clock())
             self.handoff_quiet = set(self.handed)
             ap.quiet.update(self.handoff_quiet)
         self.revived_away = set()  # old leads' addresses a revive carried the plan away from
@@ -1598,12 +1595,41 @@ class PlanLoop(object):
             self.enter(memo, machine, plan, 'plan_no_lead', '%s:-' % machine, 'left')
 
     # -- handoff (--handoff): an agent close to its usage limit passes its work on ------
+    def handoff_load(self, now):
+        """Read the marks: who handed off, whom the daemon launched, in the last 24
+        hours. A mark follows the pane id. When the file cannot be trusted the
+        daemon cannot know which panes handed their work off: it says so once and,
+        until the file is trusted or removed, nudges and loop-prompts no pane of
+        its own machine."""
+        marks = self.io.handoff_marks()
+        self.ap.hush_local = marks is None
+        if marks is None:
+            if ('local:-', 'marks_untrusted') not in self.handoff_told:
+                self.handoff_told.add(('local:-', 'marks_untrusted'))
+                self.ap.record('local:-', None, Decision('leave', 'handoff_failed', 'marks_untrusted'), 'left')
+            return
+        self.handoff_told.discard(('local:-', 'marks_untrusted'))
+        for when, what, addr in marks:
+            if 0 <= now - when < HANDOFF_EVERY:
+                known = self.handed if what == 'handed' else self.launched
+                known[addr] = max(when, known.get(addr, when))
+
+    def handoff_marked(self, now, what, addr):
+        """Write one mark; a write that fails is recorded once (the memory of this
+        daemon still holds it; a restart would not)."""
+        if not self.io.handoff_mark(now, what, addr) and ('local:-', 'mark_write') not in self.handoff_told:
+            self.handoff_told.add(('local:-', 'mark_write'))
+            self.ap.record('local:-', None, Decision('leave', 'handoff_failed', 'mark_write'), 'left')
+
     def handoff_pass(self, listed, now, prompted):
         """One look at the daemon's own machine: drive the handoffs under way, then
         judge every agent's reading. A pane that waits for its handoff, is in one,
         or handed its work off gets no prose nudge and no loop prompt."""
         rows = listed.get('local')
         by_pane = dict((r['pane'], r) for r in rows or [])
+        self.handoff_load(now)
+        if self.ap.hush_local:
+            prompted.update('local:%s' % pane for pane in by_pane)
         info = self.machines.get('local') or {}
         report = info.get('report') if info.get('state') == 'ok' else None
         agents = dict((a.get('pane'), a) for a in (report or {}).get('agents') or []
@@ -1782,9 +1808,6 @@ class PlanLoop(object):
         if logged is None or marks is None:
             self.handoff_log_refused(addr)
             return False
-        for when, what, marked in marks:   # what another daemon of this server launched or handed off
-            if marked == addr and 0 <= now - when < HANDOFF_EVERY:
-                return False
         mine = [t for t, a in logged['handoffs'] if a == addr] + self.handoff_times.get(addr, [])
         if any(now - t < HANDOFF_EVERY for t in mine):
             return False
@@ -1851,22 +1874,31 @@ class PlanLoop(object):
                                    agent=reading['agent'], old_profile=reading['profile'], asked=False)
         new_addr = 'local:%s' % info['pane']
         self.launched[new_addr] = now
-        self.io.handoff_mark(now, 'launched', new_addr)   # kept across a restart, with the per-pane cap
+        self.handoff_marked(now, 'launched', new_addr)   # kept across a restart, with the per-pane cap
         self.ap.record(addr, reading['kind'], Decision('prompt', 'agent_handoff_started', reading['verdict']),
                        'nudged', plan=plan)
         self.handoff_event('agent_handoff_started', addr, plan, repo_root)
         return False
 
     def handoff_same_agent(self, h, by_pane, agents):
-        """True when the old pane still holds the agent the handoff was decided for:
-        the same kind in Herdr's listing, and the kit's session row still names
-        that pane with the same account. A reused pane id is never told to stop."""
+        """Does the old pane still hold the agent the handoff was decided for?
+        'changed' only on a positive mismatch: Herdr lists another kind there, or
+        the kit's session for that pane names another account or CLI, or is not
+        verified. 'unknown' when the kit could not say this time (no report, no
+        session row, an answer it refused): that is waited out, never taken for
+        another agent. 'same' otherwise. A reused pane id is never told to stop."""
         row = by_pane.get(h['old'])
-        account = (agents.get(h['old']) or {}).get('account')
+        if row is None or row.get('agent') != h.get('agent'):
+            return 'changed'
+        account = ((agents or {}).get(h['old']) or {}).get('account')
         import fleet_report
-        return row is not None and row.get('agent') == h.get('agent') and isinstance(account, dict) \
-            and fleet_report.valid_account(account) and account['profile'] == h.get('old_profile') \
-            and account['pid_verified'] is True and account['cli'] == h.get('agent')
+        if not isinstance(account, dict) or not fleet_report.valid_account(account) \
+                or account['profile'] is None:
+            return 'unknown'
+        if account['profile'] != h.get('old_profile') or account['pid_verified'] is not True \
+                or account['cli'] != h.get('agent'):
+            return 'changed'
+        return 'same'
 
     def handoff_tick(self, addr, by_pane, agents, now, prompted):
         """Drive one handoff: ask the old agent once the new one is up, then give the
@@ -1885,10 +1917,15 @@ class PlanLoop(object):
                 if now - h['at'] > HANDOFF_WRITE:   # busy, at a dialog or holding a draft all along
                     self.handoff_abort(addr, 'handoff_timeout')
                 return
-            if agents is None:
-                return   # no report this pass: who is in the pane cannot be confirmed yet
-            if not self.handoff_same_agent(h, by_pane, agents):
+            who = self.handoff_same_agent(h, by_pane, agents)
+            if who == 'changed':
                 self.handoff_abort(addr, 'agent_changed')
+                return
+            if who == 'unknown':
+                # The kit could not say this pass: nothing is asked meanwhile, and the
+                # wait is bounded like every other one.
+                if now - h['at'] > HANDOFF_WRITE:
+                    self.handoff_abort(addr, 'handoff_timeout')
                 return
             try:
                 path = self.io.handoff_path(old)
@@ -1923,7 +1960,7 @@ class PlanLoop(object):
                 return
             del self.handoffs[addr]
             self.handed[addr] = now
-            self.io.handoff_mark(now, 'handed', addr)   # a restarted daemon does not nudge it back
+            self.handoff_marked(now, 'handed', addr)   # a restarted daemon does not nudge it back
             if h.get('plan'):
                 self.handoff_leads[addr] = (h['plan'], now, h.get('repo_root'))
             prompted.add(new_addr)   # told this pass: no loop prompt on top

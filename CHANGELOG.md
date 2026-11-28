@@ -71,13 +71,14 @@ changes bumped the minor version).
   two passes are one interval of delay, not a second measurement. **With
   `--handoff` the daemon has the kit refresh the readings**: for each
   account in use on its machine it runs `ak capacity <kind> <@profile>
-  --max-age 300 --json` at most once every five minutes, which makes the
+  --max-age 240 --json` at most once every five minutes, which makes the
   kit query the vendor's usage endpoint; without `--handoff` no such query
   is caused. The agent a handoff launches is not itself handed off for 24
   hours and a pick that states a headroom of 25% or less is refused, so two
   low accounts cannot pass work back and forth. A pane that handed off is
   left alone for 24 hours also by a restarted daemon (a private marks
-  file). An old agent that was asked and then given up on is told once to
+  file; a mark follows the pane id, and while that file cannot be trusted
+  no pane of the daemon's machine is nudged or loop-prompted). An old agent that was asked and then given up on is told once to
   carry on. A handed-off lead that still leads its plan after 15 minutes is
   recorded (`handoff_lead_kept`) and reported (`needs_human`), and a revive
   may then take the plan. The new agent starts in the directory Herdr

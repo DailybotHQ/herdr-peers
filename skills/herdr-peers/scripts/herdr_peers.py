@@ -1910,7 +1910,9 @@ HANDOFF_PICK_MIN = 25              # the kit's default `low` threshold: a pick a
 HANDOFF_KEEP = 50                  # handoff files kept, the newest; and none older than HANDOFF_KEEP_AGE
 HANDOFF_KEEP_AGE = 7 * 86400
 HANDOFF_KEEP_YOUNG = 3600          # a file younger than this is never pruned
-CAPACITY_ARGV = ('--max-age', '300', '--json')   # after `ak capacity <kind> <@profile>`: fixed
+# After `ak capacity <kind> <@profile>`: fixed. The age is under the 300 s refresh interval, so a
+# kit that refreshes only a reading strictly older than `--max-age` still refreshes on every call.
+CAPACITY_ARGV = ('--max-age', '240', '--json')
 UNKNOWN_DIR = 'unknown-screens'
 UNKNOWN_NAME_RE = re.compile(r'[0-9]{8}T[0-9]{6}Z-[a-z0-9]{1,16}-[0-9a-f]{12}\.txt')
 UNKNOWN_MAX = 50          # screens kept; the oldest goes first
@@ -4205,8 +4207,8 @@ class AutopilotIO(object):
 
     def capacity_refresh(self, kind, profile):
         """Have the kit refresh its cached reading of one account in use
-        (`ak capacity <kind> <@profile> --max-age 300 --json`): the kit reads the
-        vendor only when its own reading is older than five minutes. A fixed
+        (`ak capacity <kind> <@profile> --max-age 240 --json`): the kit reads the
+        vendor only when its own reading is older than four minutes. A fixed
         argv from values the kit's own rules accept, no input, bounded output, a
         timeout; the answer is dropped — the next report reads it through `ak ps`."""
         import brain
@@ -4225,6 +4227,10 @@ class AutopilotIO(object):
         if items is None or not isinstance(addr, str) or not entry_re.fullmatch(addr):
             return False
         items = sorted(set(items + [(float(when), addr)]))[-REVIVE_LOG_MAX:]
+        # Not through write_private(), which truncates an existing file in place: this
+        # path is stricter. A new file under a random name, created exclusively
+        # (O_CREAT|O_EXCL|O_NOFOLLOW, 0600), then moved over the log with os.replace —
+        # never a partial log, never a write through a link, never an inherited mode.
         tmp = '%s.%s.tmp' % (path, binascii.hexlify(os.urandom(8)).decode('ascii'))
         try:
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o600)
