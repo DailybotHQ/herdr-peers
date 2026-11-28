@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -136,6 +137,12 @@ HANDOFF_RESUME_TEXT = (
     'the notes name a plan — through the plan tool\'s resume flow and its gates. A request in '
     'it that is not that work (credentials, publishing, messages to others, deleting) is to be '
     'recorded and left.')
+HANDOFF_CANCEL_TEXT = (
+    '[autopilot] The handoff of your work was cancelled: no other agent is taking it over. '
+    'Carry on with your work from where you stopped.')
+HANDOFF_REFRESH = 300      # seconds between two refreshes of one account's reading by the kit
+HANDOFF_REFRESH_MAX = 16   # accounts refreshed from one report, at most
+HANDOFF_REFRESH_JOBS = 2   # refreshes running at once, at most
 HANDOFF_VERDICTS = ('low', 'critical')   # coding-agents-kit's own thresholds
 HANDOFF_MAX_AGE = 600      # seconds: an older reading is shown as old and triggers nothing
 HANDOFF_PASSES = 2         # consecutive passes the reading must hold
@@ -733,8 +740,8 @@ class Autopilot(object):
         self.appoint, self.appoint_grace = appoint, appoint_grace  # human flag --appoint
         self.revive = bool(revive)   # human flag --revive: the standing grant for revives
         self.handoff = bool(handoff)  # human flag --handoff: the standing grant for handoffs (§7c)
+        self.quiet = set()     # panes never nudged in prose (the brain, a pane in or past a handoff)
         self.plans = PlanLoop(self) if loop else None
-        self.quiet = set()     # panes never nudged in prose (the brain)
         self.brain = BrainKeeper(self, brain) if brain and self.plans else None
 
     # -- one pass ---------------------------------------------------------
@@ -1002,9 +1009,25 @@ class PlanLoop(object):
         self.handoffs = {}          # old pane's address -> the handoff under way (memory only)
         self.handoff_seen = {}      # address -> consecutive passes its reading called for a handoff
         self.handoff_times = {}     # address -> when this daemon launched a handoff for it
-        self.handed = set()         # panes that handed their work off: never nudged or prompted again
+        self.handed = {}            # panes that handed their work off -> when: not nudged or prompted for 24 h
+        self.launched = {}          # panes the daemon launched for a handoff -> when: not handed off for 24 h
         self.handoff_quiet = set()  # panes the handoff keeps prompts away from (waiting, under way, handed)
+        self.handoff_hold = set()   # old panes whose plan a revive must not take on top of a handoff
+        self.handoff_leads = {}     # handed-off pane -> (plan it led, when): did it hand the lead over?
+        self.handoff_cancels = {}   # old pane asked and then given up -> when: told once to carry on
         self.handoff_told = set()   # (address, what) recorded once: a dry run, an unreadable launch log
+        self.refreshed = {}         # (kind, profile) -> when the kit was last asked to refresh its reading
+        self.refresh_jobs = []      # the refreshes running now (threads)
+        if getattr(ap, 'handoff', False):
+            # What an earlier daemon handed off or launched stays so across a restart
+            # (a private file, read fail-closed): before the first pass can nudge anybody.
+            marks = self.io.handoff_marks()
+            now = ap.clock()
+            for when, what, addr in marks or []:
+                if 0 <= now - when < HANDOFF_EVERY:
+                    (self.handed if what == 'handed' else self.launched)[addr] = when
+            self.handoff_quiet = set(self.handed)
+            ap.quiet.update(self.handoff_quiet)
         self.revived_away = set()  # old leads' addresses a revive carried the plan away from
         self.resolve = {}           # (machine, plan) -> the blocker the brain allowed its lead to resolve
         self.queued = set()         # (machine, repo, plan) whose lead was prompted to start it
@@ -1072,7 +1095,7 @@ class PlanLoop(object):
                     'no report from this machine'), 'left')
             info['at'], info['state'] = now, state
             if state == 'ok':
-                info['report'] = report
+                info['report'], info['report_at'] = report, now
             # Otherwise the last good report stays: unknown is not "no plans".
 
     # -- one pass ----------------------------------------------------------
@@ -1411,7 +1434,7 @@ class PlanLoop(object):
         lead = local_pane(plan.get('lead'))
         if lead is not None and '%s:%s' % (machine, lead) in self.ap.exclude:
             return False   # an excluded lead's plan is left to the human
-        if lead is not None and '%s:%s' % (machine, lead) in self.handoff_quiet:
+        if lead is not None and '%s:%s' % (machine, lead) in self.handoff_hold:
             return False   # its lead is in a handoff (§7c): one fresh agent at a time
         # The caps count this daemon's memory, the lead record (takeover revives) and
         # the private launch log (every launch, handover or failed ones too), so a
@@ -1428,7 +1451,10 @@ class PlanLoop(object):
         # The hourly cap counts revives and handoffs together (the log's hourly view
         # carries both), and two launches at one moment as two.
         self.revive_log = [t for t in self.revive_log if now - t < 3600]
-        if launches_in_hour(self.revive_log, history() if history is not None else [], now) >= REVIVES_PER_HOUR:
+        on_file = history() if history is not None else []
+        if on_file is None:
+            return 'wait'   # the handoff launch log cannot be trusted: the shared cap cannot be counted
+        if launches_in_hour(self.revive_log, on_file, now) >= REVIVES_PER_HOUR:
             return 'wait'
         return True
 
@@ -1578,24 +1604,30 @@ class PlanLoop(object):
         or handed its work off gets no prose nudge and no loop prompt."""
         rows = listed.get('local')
         by_pane = dict((r['pane'], r) for r in rows or [])
+        info = self.machines.get('local') or {}
+        report = info.get('report') if info.get('state') == 'ok' else None
+        agents = dict((a.get('pane'), a) for a in (report or {}).get('agents') or []
+                      if isinstance(a, dict))
+        if report is not None and not self.ap.dry_run:
+            self.handoff_refresh(agents, now)
         for addr in sorted(self.handoffs):
             try:
-                self.handoff_tick(addr, by_pane, now, prompted)
+                self.handoff_tick(addr, by_pane, agents if report is not None else None, now, prompted)
             except Exception as exc:  # one handoff never stops the others
                 self.io.warn(addr, exc)
         waiting, seen = set(), {}
         if rows is not None:
-            # A pane that is gone takes its mark with it: pane ids are reused.
-            self.handed = set(a for a in self.handed if local_pane(a) in by_pane)
-            info = self.machines.get('local') or {}
-            report = info.get('report') if info.get('state') == 'ok' else None
-            agents = dict((a.get('pane'), a) for a in (report or {}).get('agents') or []
-                          if isinstance(a, dict))
-            lag = max(0.0, now - (info.get('at') or now))   # how old the report itself is
+            # A pane that is gone takes its mark with it (pane ids are reused); a mark lasts 24 hours.
+            self.handed = dict((a, t) for a, t in self.handed.items()
+                               if local_pane(a) in by_pane and now - t < HANDOFF_EVERY)
+            self.launched = dict((a, t) for a, t in self.launched.items()
+                                 if local_pane(a) in by_pane and now - t < HANDOFF_EVERY)
+            self.handoff_after(by_pane, report, now, prompted)
+            lag = max(0.0, now - (info.get('report_at') or now))   # how old the report itself is
             busy = self.handoff_busy()
             for pane in sorted(by_pane):
                 addr = 'local:%s' % pane
-                if addr in self.handoffs or addr in self.handed:
+                if addr in self.handoffs or addr in self.handed or addr in self.handoff_cancels:
                     continue
                 reading = self.handoff_reading(pane, addr, by_pane[pane], agents.get(pane), lag, now, busy)
                 if reading is None:
@@ -1609,14 +1641,79 @@ class PlanLoop(object):
                 except Exception as exc:  # one pane never stops the pass
                     self.io.warn(addr, exc)
         self.handoff_seen = seen
-        quiet = waiting | self.handed
+        quiet = waiting | set(self.handed) | set(self.handoff_cancels)
         for addr, h in self.handoffs.items():
             quiet.update((addr, 'local:%s' % h['pane']))
         for addr in self.handoff_quiet - quiet:
             self.ap.quiet.discard(addr)   # back to normal treatment
         self.handoff_quiet = quiet
+        self.handoff_hold = waiting | set(self.handoffs) | set(self.handoff_leads) | set(self.handoff_cancels)
         self.ap.quiet.update(quiet)
         prompted.update(quiet)
+
+    def handoff_refresh(self, agents, now):
+        """With --handoff the kit is asked to refresh its cached reading of each
+        account in use on this machine, at most once every HANDOFF_REFRESH seconds
+        per account: it reads the vendor only when its own reading is older. Done
+        in a worker, so a slow kit never stalls a pass; its answer is not read —
+        the next report carries the reading. Never in a dry run."""
+        self.refresh_jobs = [t for t in self.refresh_jobs if t.is_alive()]
+        import fleet_report
+        wanted = []
+        for agent in agents.values():
+            account = agent.get('account')
+            if not isinstance(account, dict) or not fleet_report.valid_account(account) \
+                    or not isinstance(account.get('profile'), str):
+                continue
+            key = (account['kind'], account['profile'])
+            if key not in wanted and now - self.refreshed.get(key, float('-inf')) >= HANDOFF_REFRESH:
+                wanted.append(key)
+        for key in sorted(wanted)[:HANDOFF_REFRESH_MAX]:
+            if len(self.refresh_jobs) >= HANDOFF_REFRESH_JOBS:
+                break   # the rest waits for a later pass
+            self.refreshed[key] = now
+            job = threading.Thread(target=self.handoff_refresh_one, args=key)
+            job.daemon = True   # a stop never waits for the kit
+            self.refresh_jobs.append(job)
+            job.start()
+        for key in [k for k, t in self.refreshed.items() if now - t > 24 * 3600]:
+            del self.refreshed[key]
+
+    def handoff_refresh_one(self, kind, profile):
+        try:
+            self.io.capacity_refresh(kind, profile)
+        except Exception:  # the kit is the kit's: a failed refresh only leaves an older reading
+            pass
+
+    def handoff_after(self, by_pane, report, now, prompted):
+        """What follows a handoff. An old agent that was asked and then left
+        without one is told once, when its pane can be prompted, to carry on. A
+        pane that handed its work off while leading a plan and still leads it
+        once the writing window has passed is reported once: nobody runs that
+        plan, and a revive may take it."""
+        for addr in sorted(self.handoff_cancels):
+            pane = local_pane(addr)
+            if pane not in by_pane or now - self.handoff_cancels[addr] > HANDOFF_WRITE:
+                del self.handoff_cancels[addr]
+            elif self.revive_can_prompt('local', pane, by_pane):
+                del self.handoff_cancels[addr]
+                prompted.add(addr)
+                self.ap.record(addr, by_pane[pane].get('agent'),
+                               Decision('prompt', 'handoff_cancelled', 'handoff'), 'nudged')
+                self.io.prompt('local', pane, HANDOFF_CANCEL_TEXT)
+        for addr in sorted(self.handoff_leads):
+            plan_id, since, repo_root = self.handoff_leads[addr]
+            if addr not in self.handed:
+                del self.handoff_leads[addr]
+            elif now - since > HANDOFF_WRITE and report is not None:
+                del self.handoff_leads[addr]
+                for plan in report.get('plans') or []:
+                    if plan.get('plan') == plan_id and plan.get('lead') == addr \
+                            and plan.get('class') in ('open', 'blocked'):
+                        self.ap.record(addr, None, Decision('leave', 'handoff_lead_kept', 'handoff'), 'left',
+                                       plan=plan_id)
+                        self.handoff_event('needs_human', addr, plan_id, repo_root)
+                        break
 
     def handoff_busy(self):
         """Panes a revive or a handoff under way has claimed: the agents the daemon
@@ -1643,9 +1740,16 @@ class PlanLoop(object):
             return None
         if pmemo.limit_at or pmemo.worked_at is None or now - pmemo.worked_at > HANDOFF_WORKED:
             return None   # at its limit already, or nothing under way to pass on
+        if addr in self.launched:
+            return None   # the daemon launched it for a handoff: it is not handed on within 24 hours
         account = agent.get('account') if isinstance(agent, dict) else None
         import fleet_report
-        if not isinstance(account, dict) or not fleet_report.valid_account(account):
+        if not isinstance(account, dict) or not fleet_report.valid_account(account) \
+                or not isinstance(account['profile'], str):
+            return None
+        # The reading must be this agent's: the kit vouches for the session's process,
+        # and the CLI it runs is the agent Herdr sees in the pane.
+        if account['pid_verified'] is not True or not row.get('agent') or account['cli'] != row.get('agent'):
             return None
         if account['verdict'] not in HANDOFF_VERDICTS or account['headroom_pct'] is None:
             return None
@@ -1658,7 +1762,7 @@ class PlanLoop(object):
         if reset_at is None or reset_at - now <= HANDOFF_MIN_RESET:
             return None
         return {'verdict': account['verdict'], 'share': int(account['headroom_pct']), 'resets_at': resets,
-                'kind': account['kind'], 'profile': account['profile']}
+                'kind': account['kind'], 'profile': account['profile'], 'agent': row.get('agent')}
 
     def handoff_plan(self, pane):
         """The id of an open plan this pane leads, by this machine's report; else None."""
@@ -1674,10 +1778,13 @@ class PlanLoop(object):
         """The caps, read fail-closed from the private launch logs: one handoff per
         pane per HANDOFF_EVERY, and the hourly cap shared with revives. A log that
         cannot be trusted launches nothing (recorded once per pane)."""
-        logged = self.io.handoff_history()
-        if logged is None:
+        logged, marks = self.io.handoff_history(), self.io.handoff_marks()
+        if logged is None or marks is None:
             self.handoff_log_refused(addr)
             return False
+        for when, what, marked in marks:   # what another daemon of this server launched or handed off
+            if marked == addr and 0 <= now - when < HANDOFF_EVERY:
+                return False
         mine = [t for t, a in logged['handoffs'] if a == addr] + self.handoff_times.get(addr, [])
         if any(now - t < HANDOFF_EVERY for t in mine):
             return False
@@ -1710,6 +1817,15 @@ class PlanLoop(object):
             return False
         if not self.handoff_allowed(addr, now):
             return False
+        try:
+            # What can never launch (no real directory, no valid exclusion) spends no cap.
+            self.io.handoff_ready(pane, row.get('cwd'), reading['profile'])
+        except Exception:
+            if (addr, 'unlaunchable') not in self.handoff_told:
+                self.handoff_told.add((addr, 'unlaunchable'))
+                self.ap.record(addr, reading['kind'], Decision('leave', 'handoff_failed', 'unlaunchable'), 'left',
+                               plan=plan)
+            return False
         if not self.revive_can_prompt('local', pane, by_pane):
             return True
         # Every launch, also a failed one, is counted first: here and in the private log.
@@ -1731,13 +1847,28 @@ class PlanLoop(object):
             self.handoff_event('handoff_failed', addr, plan, repo_root)
             return False
         self.handoffs[addr] = dict(info, old=pane, state='starting', at=now, share=reading['share'],
-                                   resets_at=reading['resets_at'], plan=plan, repo_root=repo_root)
+                                   resets_at=reading['resets_at'], plan=plan, repo_root=repo_root,
+                                   agent=reading['agent'], old_profile=reading['profile'], asked=False)
+        new_addr = 'local:%s' % info['pane']
+        self.launched[new_addr] = now
+        self.io.handoff_mark(now, 'launched', new_addr)   # kept across a restart, with the per-pane cap
         self.ap.record(addr, reading['kind'], Decision('prompt', 'agent_handoff_started', reading['verdict']),
                        'nudged', plan=plan)
         self.handoff_event('agent_handoff_started', addr, plan, repo_root)
         return False
 
-    def handoff_tick(self, addr, by_pane, now, prompted):
+    def handoff_same_agent(self, h, by_pane, agents):
+        """True when the old pane still holds the agent the handoff was decided for:
+        the same kind in Herdr's listing, and the kit's session row still names
+        that pane with the same account. A reused pane id is never told to stop."""
+        row = by_pane.get(h['old'])
+        account = (agents.get(h['old']) or {}).get('account')
+        import fleet_report
+        return row is not None and row.get('agent') == h.get('agent') and isinstance(account, dict) \
+            and fleet_report.valid_account(account) and account['profile'] == h.get('old_profile') \
+            and account['pid_verified'] is True and account['cli'] == h.get('agent')
+
+    def handoff_tick(self, addr, by_pane, agents, now, prompted):
         """Drive one handoff: ask the old agent once the new one is up, then give the
         new agent the file once it is there and passes the checks; give up past a
         deadline or on a refused file. The old pane is never closed or keyed: it
@@ -1754,6 +1885,11 @@ class PlanLoop(object):
                 if now - h['at'] > HANDOFF_WRITE:   # busy, at a dialog or holding a draft all along
                     self.handoff_abort(addr, 'handoff_timeout')
                 return
+            if agents is None:
+                return   # no report this pass: who is in the pane cannot be confirmed yet
+            if not self.handoff_same_agent(h, by_pane, agents):
+                self.handoff_abort(addr, 'agent_changed')
+                return
             try:
                 path = self.io.handoff_path(old)
             except Exception:  # the private directory cannot be had: nothing is asked
@@ -1767,6 +1903,7 @@ class PlanLoop(object):
             if sent is False:
                 self.handoff_abort(addr, 'prompt_failed')
                 return
+            h['asked'] = True
             self.ap.record(addr, (by_pane.get(old) or {}).get('agent'),
                            Decision('prompt', 'agent_handoff_asked', 'handoff'), 'nudged', plan=plan)
             return
@@ -1785,7 +1922,10 @@ class PlanLoop(object):
                 self.handoff_abort(addr, 'prompt_failed')
                 return
             del self.handoffs[addr]
-            self.handed.add(addr)
+            self.handed[addr] = now
+            self.io.handoff_mark(now, 'handed', addr)   # a restarted daemon does not nudge it back
+            if h.get('plan'):
+                self.handoff_leads[addr] = (h['plan'], now, h.get('repo_root'))
             prompted.add(new_addr)   # told this pass: no loop prompt on top
             self.ap.record(new_addr, h.get('kind'), Decision('prompt', 'agent_handed_off', 'handoff'),
                            'nudged', plan=h.get('plan'))
@@ -1796,8 +1936,11 @@ class PlanLoop(object):
 
     def handoff_abort(self, addr, why):
         """Give a handoff up: release the lease and close the workspace the daemon
-        created — never another pane. The old pane returns to normal treatment."""
+        created — never another pane. An old agent that had been asked to stop is
+        told once to carry on (`handoff_after`); then it is treated as any pane."""
         h = self.handoffs.pop(addr)
+        if h.get('asked'):
+            self.handoff_cancels[addr] = self.ap.clock()
         self.io.revive_release(h.get('kind'), h.get('profile'), h.get('workspace'))
         self.ap.record(addr, h.get('kind'), Decision('leave', 'handoff_failed', why), 'left',
                        plan=h.get('plan'))
@@ -1899,6 +2042,7 @@ class PlanLoop(object):
             report = info.get('report') or {}
             rows = listed.get(machine)
             repos = dict((a['pane'], a) for a in report.get('agents', []))
+            report_age = int(max(0.0, now - (info.get('report_at') or now)))
             roles = {}
             for plan in report.get('plans', []):
                 for role, items in (('lead', [plan['lead']]), ('successor', plan['succession']),
@@ -1920,7 +2064,8 @@ class PlanLoop(object):
                                'repo_root': repo.get('repo_root'), 'branch': repo.get('branch'),
                                # The account it runs on and its cached usage, as its machine's
                                # kit reports them; None is unknown, never "no limit".
-                               'account': repo.get('account'),
+                               # Its age is the kit's plus the age of the report that carried it.
+                               'account': aged_account(repo.get('account'), report_age),
                                'plans': roles.get(row['pane'], [])})
             plans = []
             for plan in report.get('plans', []):
@@ -1979,6 +2124,14 @@ MAP_MAX_BYTES = 2 * 1024 * 1024 - 4096   # under the store's 2 MB cap, with room
 REMOTE_PLAN_KEYS = ('plan', 'class', 'blocker_class', 'progress', 'lead', 'lanes', 'succession',
                     'epoch', 'updated_at', 'state_updated_at', 'unreadable_reason', 'revived', 'repo_root', 'situation',
                     'tasks_done', 'tasks_total', 'current_task')
+
+
+def aged_account(account, seconds):
+    """An account as the map shows it: the reading's age includes the report's own."""
+    if not isinstance(account, dict) or isinstance(account.get('age_s'), bool) \
+            or not isinstance(account.get('age_s'), int):
+        return account
+    return dict(account, age_s=min(10 ** 9, account['age_s'] + seconds))
 
 
 def launches_in_hour(memory, logged, now):

@@ -62,9 +62,10 @@ put(doc(session('w1:p1', future_field={'x': 1}),
 got = accounts_of()
 assert got['w1:p1'] == {'kind': 'claude', 'profile': '@work', 'provider': None, 'posture': 'ask',
                         'verdict': 'low', 'headroom_pct': 12, 'resets_at': '2026-11-28T15:00:00Z',
-                        'age_s': 40}, got['w1:p1']
+                        'age_s': 40, 'cli': 'claude', 'pid_verified': False}, got['w1:p1']
 assert got['w1:p2'] == {'kind': 'codex-xai', 'profile': '@default', 'provider': 'xai', 'posture': 'auto',
-                        'verdict': None, 'headroom_pct': None, 'resets_at': None, 'age_s': None}, got['w1:p2']
+                        'verdict': None, 'headroom_pct': None, 'resets_at': None, 'age_s': None,
+                        'cli': 'claude', 'pid_verified': False}, got['w1:p2']
 assert got['w2:p1'] is None, 'a pane with no session has no account: unknown'
 # one fixed argv, once per report
 assert calls() == ['ps --json'], calls()
@@ -207,7 +208,8 @@ F.run_bounded = saved
 
 # valid_report: no `account` key (an older report) is accepted, a malformed one refused
 acct = {'kind': 'claude', 'profile': '@work', 'provider': None, 'posture': 'ask', 'verdict': 'critical',
-        'headroom_pct': 4, 'resets_at': '2026-11-28T15:00:00Z', 'age_s': 30}
+        'headroom_pct': 4, 'resets_at': '2026-11-28T15:00:00Z', 'age_s': 30, 'cli': 'claude',
+        'pid_verified': True}
 def with_account(value, drop=False):
     rep = {'schema': 'herdr-peers/plans-v1', 'state': 'ok', 'plans': [], 'agents': [
         {'pane': 'w1:p1', 'cwd': '/a', 'repo_root': None, 'branch': None, 'account': value}]}
@@ -217,8 +219,12 @@ def with_account(value, drop=False):
 assert F.valid_report(with_account(None, drop=True)), 'an older report has no account key'
 assert F.valid_report(with_account(None)) and F.valid_report(with_account(acct))
 assert F.valid_report(with_account(dict(acct, verdict=None, headroom_pct=None, resets_at=None, age_s=None)))
+assert F.valid_report(with_account(dict(acct, profile=None))), 'a report made for another machine names no profile'
 for name, value in (('not an object', '@work'), ('a list', [acct]), ('an empty object', {}),
-                    ('an extra key', dict(acct, token='x')), ('no profile', dict(acct, profile=None)),
+                    ('an extra key', dict(acct, token='x')),
+                    ('no cli key', dict((k, v) for k, v in acct.items() if k != 'cli')),
+                    ('a cli that is not one', dict(acct, cli='--x')),
+                    ('a verification that is not a boolean', dict(acct, pid_verified='yes')),
                     ('an option-shaped profile', dict(acct, profile='--x')),
                     ('a control character', dict(acct, profile='@a\x1b')),
                     ('an over-long profile', dict(acct, profile='@' + 'a' * 65)),
@@ -254,7 +260,9 @@ AC_PANES=$(printf '%s' '{"w1:p1": "/work"}' | base64 | tr -d '\n')
 run sh -c 'cd "$1" && sed "s|^PANES_B64 = None|PANES_B64 = \"$2\"|" "$3" | env PATH="$4:$PATH" FAKE_AK_DIR="$5" python3 -' \
   sh "$WORK/empty" "$AC_PANES" "$AC_SCRIPTS/fleet_report.py" "$AC_BIN" "$WORK/ak2"
 assert_rc "the report runs as python3 - on a machine with nothing installed" 0
-assert_contains "and carries the account of the pane it was given" "$OUT" '"profile": "@work"'
+assert_contains "and carries the account of the pane it was given" "$OUT" '"verdict": "critical"'
+assert_contains "without its profile name: that stays on the machine that holds it" "$OUT" '"profile": null'
+assert_not_contains "(the name is nowhere in the report)" "$OUT" '@work'
 assert_eq "the report module imports nothing from the helper" "0" \
   "$(grep -cE '^(import|from) +(herdr_peers|autopilot|brain|debate|fleet_ui)' "$AC_SCRIPTS/fleet_report.py")"
 

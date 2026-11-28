@@ -32,7 +32,8 @@ class IO(object):
         self.reports = {'local': {'plans': [], 'agents': [], 'queues': []}}
         self.machines = ['local']
         self.hlog, self.rlog = [], []          # the two private launch logs, as a restart finds them
-        self.log_ok = self.note_ok = True
+        self.log_ok = self.note_ok = self.marks_ok = self.ready = True
+        self.marks, self.refreshes = [], []     # the private marks file; what the kit was asked to refresh
         self.launched, self.released, self.paths, self.checked = [], [], [], []
         self.files = {}                         # path -> what the helper's file check says
         self.fail_launch = self.fail_path = False
@@ -73,6 +74,13 @@ class IO(object):
         if not self.note_ok:
             return False
         self.hlog.append((when, addr)); self.order.append('note ' + addr); return True
+    def handoff_marks(self): return list(self.marks) if self.marks_ok else None
+    def handoff_mark(self, when, what, addr): self.marks.append((when, what, addr)); return True
+    def handoff_ready(self, pane, cwd, profile):
+        if not self.ready:
+            raise RuntimeError('not a directory')
+        return True
+    def capacity_refresh(self, kind, profile): self.refreshes.append((kind, profile)); return True
     def handoff_launch(self, pane, cwd, kinds, profile):
         self.order.append('launch ' + pane)
         if self.fail_launch:
@@ -92,10 +100,11 @@ class IO(object):
         return self.files.get(path, 'absent')
 
 def stamp(t): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
-def acct(verdict='low', headroom=12, resets_in=7200, age=40, kind='claude', profile='@work'):
+def acct(verdict='low', headroom=12, resets_in=7200, age=40, kind='claude', profile='@work', cli='claude',
+         verified=True):
     return {'kind': kind, 'profile': profile, 'provider': None, 'posture': 'ask', 'verdict': verdict,
             'headroom_pct': headroom, 'resets_at': None if resets_in is None else stamp(now[0] + resets_in),
-            'age_s': age}
+            'age_s': age, 'cli': cli, 'pid_verified': verified}
 def agent(pane, account, repo='/r'):
     return {'pane': pane, 'cwd': '/r', 'repo_root': repo, 'branch': 'main', 'account': account}
 def row(pane, state='idle', kind='claude', **kw):
@@ -113,6 +122,8 @@ def fresh(io=None, **kw):
     return io, A.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0, **kw)
 def step(ap, s=60):
     now[0] += s; ap.run_pass()
+    for job in (ap.plans.refresh_jobs if ap.plans else []):
+        job.join()
 def set_state(io, pane, state, screen=None):
     for r in io.rows:
         if r['pane'] == pane:
@@ -206,7 +217,7 @@ assert prompts_to(io, 'w1:p2') == [A.NUDGE_TEXT] and io.launched == [], io.sent
 
 # 2. No record carries a screen or a file: only fixed words, a verdict, a plan id, an address.
 WORDS = ('low', 'critical', 'handoff', 'launch', 'launch_log', 'start_timeout', 'handoff_timeout',
-         'handoff_refused', 'prompt_failed')
+         'handoff_refused', 'prompt_failed', 'unlaunchable', 'agent_changed')
 def fixed_words(io):
     for outcome, cls, why, pl, addr in io.log:
         if 'handoff' in cls or cls == 'agent_handed_off':
@@ -265,6 +276,12 @@ nothing(*world(acct(headroom=None)), why='a reading with no share left to state'
 nothing(*world(acct(verdict='LOW')), why='a verdict that is not one')
 nothing(*world(dict(acct(), extra='x')), why='an account of another shape')
 nothing(*world(acct(profile='--evil')), why='a profile that is not one')
+nothing(*world(acct(profile=None)), why='an account with no profile name (a report from another machine)')
+nothing(*world(acct(verified=False)), why='M5: a session whose process the kit did not verify')
+nothing(*world(acct(cli='codex')), why='M5: a session of another CLI than the agent Herdr sees in the pane')
+nothing(*world(acct(cli=None)), why='M5: a session that names no CLI')
+io, ap = world(); io.rows[0]['agent'] = None
+nothing(io, ap, why='M5: a pane whose agent kind Herdr does not know')
 nothing(*world(state='idle'), why='an agent that has not worked: there is nothing to pass')
 nothing(*world(exclude=['local:w1:p2']), why='an excluded pane')
 nothing(*world(nudge=False), why='--no-nudge')
@@ -343,6 +360,20 @@ io.reports['local']['agents'].append(agent('w9:p1', acct(profile='@spare')))
 ap.plans.machines['local']['report'] = io.reports['local']
 step(ap); set_state(io, 'w9:p1', 'idle'); step(ap); step(ap)
 assert len(io.launched) == 1 and len(prompts_to(io, 'w1:p2')) == 1 and NEW in ap.plans.handoff_busy(), io.launched
+# M1a: ...nor once that handoff is over, for 24 hours, and not by a restarted daemon either
+assert (now[0] - 180, 'launched', NEW) in io.marks, io.marks
+io.files[io.paths[0]] = 'ok'
+step(ap)
+assert ap.plans.handoffs == {} and NEW not in ap.plans.handoff_busy() and len(prompts_to(io, 'w9:p1')) == 1
+set_state(io, 'w9:p1', 'working'); step(ap); step(ap); set_state(io, 'w9:p1', 'idle', READY); step(ap); step(ap)
+assert len(io.launched) == 1, 'the agent a handoff launched is not handed on (no ping-pong)'
+_, ap2 = fresh(io)
+set_state(io, 'w9:p1', 'working'); step(ap2); step(ap2); set_state(io, 'w9:p1', 'idle', READY); step(ap2); step(ap2)
+assert len(io.launched) == 1 and NEW in ap2.plans.launched, 'nor after a restart: the mark is persisted'
+set_state(io, 'w9:p1', 'working'); step(ap2, A.HANDOFF_EVERY)
+io.reports['local']['agents'] = [agent('w9:p1', acct(profile='@spare'))]
+step(ap2); step(ap2); set_state(io, 'w9:p1', 'idle', READY); step(ap2)
+assert [l[0] for l in io.launched] == ['w1:p2', 'w9:p1'], ('after 24 hours it is an agent like any other', io.launched)
 # ...nor a pane a revive launched, nor the lead a revive is asking to hand over
 io, ap = world()
 memo = A.PlanMemo(); memo.revive = {'pane': 'w1:p2', 'lead': 'local:w1:p7'}
@@ -481,10 +512,14 @@ assert io.released == []
 step(ap, 61)
 assert io.released == [('claude', '@spare', 'w9')] and ('left', 'handoff_failed', 'handoff_timeout', None, OLD) in io.log
 assert io.events[-1] == ('handoff_failed', None, OLD, 'local') and io.events.count(io.events[-1]) == 1
-assert io.order[-1] == 'release w9' and prompts_to(io, 'w9:p1') == [], 'only what the daemon created is released'
+assert [o for o in io.order if o.startswith('release')] == ['release w9'] and prompts_to(io, 'w9:p1') == [], 'only what the daemon created is released'
 for _ in range(4):
     step(ap)
-assert len(io.released) == 1 and len(prompts_to(io, 'w1:p2')) == 1 and OLD not in ap.plans.handed
+assert len(io.released) == 1 and OLD not in ap.plans.handed
+# M4: it had been asked to stop: told once, with fixed text, to carry on; then treated as any pane
+assert prompts_to(io, 'w1:p2')[1:] == [A.HANDOFF_CANCEL_TEXT], prompts_to(io, 'w1:p2')[1:]
+assert ('nudged', 'handoff_cancelled', 'handoff', None, OLD) in io.log
+assert OLD not in ap.quiet and ap.plans.handoff_cancels == {}
 # a file that fails a check: given up at once
 io, ap = asked()
 io.files[io.paths[0]] = 'refused'
@@ -492,6 +527,25 @@ step(ap)
 assert io.released == [('claude', '@spare', 'w9')] and ('left', 'handoff_failed', 'handoff_refused', None, OLD) in io.log
 assert prompts_to(io, 'w9:p1') == [], 'a refused file is never named to the new agent'
 assert io.events[-1] == ('handoff_failed', None, OLD, 'local')
+assert prompts_to(io, 'w1:p2')[1:] == [A.HANDOFF_CANCEL_TEXT], 'M4: asked, then given up: told to carry on'
+# M4: the cancellation waits for a pane it can type into (never over a draft), and is said once
+io, ap = asked()
+io.files[io.paths[0]] = 'refused'
+io.screens['w1:p2'] = 'Claude Code\n\n❯ the human is typing'
+step(ap); step(ap)
+assert len(prompts_to(io, 'w1:p2')) == 1 and OLD in ap.quiet, 'pending: not nudged meanwhile'
+io.screens['w1:p2'] = READY
+step(ap); step(ap); step(ap)
+assert prompts_to(io, 'w1:p2')[1:] == [A.HANDOFF_CANCEL_TEXT] and OLD not in ap.quiet
+# ...and is dropped when the pane stays busy past the window
+io, ap = asked()
+io.files[io.paths[0]] = 'refused'
+io.screens['w1:p2'] = 'Claude Code\n\n❯ the human is typing'
+step(ap); step(ap, A.HANDOFF_WRITE + 1)
+io.screens['w1:p2'] = READY
+step(ap); step(ap)
+assert len(prompts_to(io, 'w1:p2')) == 1 and ap.plans.handoff_cancels == {} and OLD not in ap.quiet
+# an old agent that was never asked gets no such prompt (start_timeout above: nothing was sent to it)
 # an accepted file waits for the new agent to be free; a draft on its input line is never typed over
 io, ap = asked()
 io.files[io.paths[0]] = 'ok'
@@ -533,7 +587,7 @@ io.files[io.paths[0]] = 'ok'
 step(ap)
 assert len(prompts_to(io, 'w9:p1')) == 1
 step(ap)
-assert ap.plans.handed == set(), 'a pane that is gone takes its mark with it (pane ids are reused)'
+assert not ap.plans.handed, 'a pane that is gone takes its mark with it (pane ids are reused)'
 
 # 7. A plan whose lead is in a handoff is not revived on top of it.
 io, ap = world(revive=True)
@@ -541,6 +595,165 @@ io.reports['local']['plans'] = [plan()]
 step(ap); step(ap); turn_ends(io); step(ap)
 memo = ap.plans.memos[('local', 'P1')]
 assert ap.plans.revive_allowed(memo, 'local', plan(), now[0]) is False
+# M2: it handed its work off but never ran `lead handover`: once the writing window has passed
+# and it still leads the plan, that is recorded once, the human is told once, and a revive may take it.
+new_up(io); step(ap)
+io.files[io.paths[0]] = 'ok'
+step(ap)
+assert OLD in ap.plans.handed and ap.plans.revive_allowed(memo, 'local', plan(), now[0]) is False, 'not yet'
+step(ap, A.HANDOFF_WRITE - 120)
+assert not [o for o in io.log if o[1] == 'handoff_lead_kept'] and ('needs_human', 'P1', OLD, 'local') not in io.events
+step(ap, 121)
+assert [o for o in io.log if o[1] == 'handoff_lead_kept'] == [('left', 'handoff_lead_kept', 'handoff', 'P1', OLD)], io.log
+assert io.events.count(('needs_human', 'P1', OLD, 'local')) == 1, io.events
+assert ap.plans.revive_allowed(memo, 'local', plan(), now[0]) is not False, 'the handoff no longer holds the plan'
+for _ in range(4):
+    step(ap, 300)
+assert io.events.count(('needs_human', 'P1', OLD, 'local')) == 1 and classes(io).count('handoff_lead_kept') == 1, 'once'
+assert len(prompts_to(io, 'w1:p2')) == 1, 'and the old pane is still not prompted'
+# ...and nothing is said when it did hand the lead over
+io, ap = world()
+io.reports['local']['plans'] = [plan()]
+step(ap); step(ap); turn_ends(io); step(ap); new_up(io); step(ap)
+io.files[io.paths[0]] = 'ok'
+step(ap)
+io.reports['local']['plans'] = [dict(plan(lead=NEW), epoch=2)]
+for _ in range(4):
+    step(ap, 300)
+assert 'handoff_lead_kept' not in classes(io) and not [e for e in io.events if e[0] == 'needs_human'], io.events
+
+# M1a, each guard on its own. The daemon's memory holds it even when the marks file loses the entry...
+io, ap = world()
+step(ap); step(ap); turn_ends(io); step(ap); new_up(io); step(ap)
+io.files[io.paths[0]] = 'ok'
+step(ap)
+io.marks[:] = []
+io.reports['local']['agents'].append(agent('w9:p1', acct(profile='@spare')))
+set_state(io, 'w9:p1', 'working'); step(ap); step(ap); set_state(io, 'w9:p1', 'idle', READY); step(ap); step(ap)
+assert len(io.launched) == 1, 'held by the memory of the daemon that launched it'
+# ...and the file holds it for a daemon that never had it in memory (the mark was written after it started).
+io, ap = world(pane='w9:p1')
+io.marks.append((now[0], 'launched', NEW))
+step(ap); step(ap); turn_ends(io, 'w9:p1')
+for _ in range(4):
+    step(ap)
+assert io.launched == [] and io.order == [] and NEW not in ap.plans.launched, 'held by the marks file alone'
+
+# M3: the handed-off mark is persisted: a restarted daemon does not nudge the old pane back into the work.
+io, ap = world()
+io.reports['local']['plans'] = [plan()]
+step(ap); step(ap); turn_ends(io); step(ap); new_up(io); step(ap)
+io.files[io.paths[0]] = 'ok'
+step(ap)
+assert [(w, a) for _t, w, a in io.marks] == [('launched', NEW), ('handed', OLD)], io.marks
+sent = len(io.sent)
+_, ap2 = fresh(io, catch_up=True)       # a restart, and one that would nudge what stopped before it
+assert OLD in ap2.quiet and OLD in ap2.plans.handed, 'seeded before the first pass'
+io.screens['w1:p2'] = ASKING
+for _ in range(4):
+    for r in io.rows:
+        if r['pane'] == 'w1:p2':
+            r['turn'] += 1; r['seq'] += 1
+    step(ap2, 400)
+assert io.sent[sent:] == [], ('no nudge, no loop prompt after a restart', io.sent[sent:])
+_, ap3 = fresh(io, catch_up=True, handoff=False)
+step(ap3)
+assert [p for _k, p, _t in io.sent[sent:]] == ['w1:p2'], 'without --handoff the same pane is nudged (the mark is what held it)'
+sent = len(io.sent)
+now[0] += A.HANDOFF_EVERY
+_, ap4 = fresh(io)
+assert OLD not in ap4.plans.handed and OLD not in ap4.quiet, 'honoured for 24 hours'
+# marks that cannot be trusted launch nothing (fail-closed, said once)
+io, ap = world()
+io.marks_ok = False
+step(ap); step(ap); turn_ends(io)
+for _ in range(5):
+    step(ap)
+assert io.launched == [] and io.order == [], io.order
+assert [o for o in io.log if o[1] == 'handoff_failed'] == [('left', 'handoff_failed', 'launch_log', None, OLD)], io.log
+
+# M5: before the ask, the old pane must still hold the same agent; a reused pane id is never told to stop.
+for change in ('kind', 'session', 'profile', 'unverified'):
+    io, ap = world()
+    step(ap); step(ap); turn_ends(io); step(ap); new_up(io)
+    if change == 'kind':
+        io.rows[0]['agent'] = 'codex'; io.screens['w1:p2'] = 'x\n› \n'
+    elif change == 'session':
+        io.reports['local']['agents'] = []
+    elif change == 'profile':
+        io.reports['local']['agents'] = [agent('w1:p2', acct(profile='@other'))]
+    else:
+        io.reports['local']['agents'] = [agent('w1:p2', acct(verified=False))]
+    step(ap)
+    assert prompts_to(io, 'w1:p2') == [] and io.paths == [], (change, io.sent)
+    assert io.released == [('claude', '@spare', 'w9')] and ('left', 'handoff_failed', 'agent_changed', None, OLD) in io.log, change
+    step(ap); step(ap)
+    assert prompts_to(io, 'w1:p2') == [], 'never asked: no cancellation either'
+
+# L1: what can never launch (no real directory, no valid exclusion) is refused before a launch is counted.
+io, ap = world()
+io.ready = False
+step(ap); step(ap); turn_ends(io)
+for _ in range(5):
+    step(ap)
+assert io.order == [] and io.hlog == [] and io.launched == [], ('nothing counted', io.order)
+assert [o for o in io.log if o[1] == 'handoff_failed'] == [('left', 'handoff_failed', 'unlaunchable', None, OLD)], io.log
+assert OLD not in ap.quiet
+
+# L4: a handoff log that cannot be trusted makes a revive wait: the shared hourly cap holds both ways.
+io, ap = fresh(revive=True, handoff=False)
+io.reports['local']['plans'] = [plan('PA', lead='local:w7:p1')]
+io.revive_history = lambda plan=None: [] if plan is not None else None
+for _ in range(4):
+    step(ap)
+assert not [o for o in io.order if o.startswith('revive')] and ('plan_no_lead', 'PA', 'local:w7:p1', 'local') not in io.events, io.order
+io.revive_history = lambda plan=None: []
+step(ap)
+assert [o for o in io.order if o.startswith('revive')] == ['revive PA'], 'the log is readable again: revived'
+
+# Freshness: with --handoff the kit is asked to refresh each account in use, once per account
+# every five minutes, from validated values; never in a dry run, never without --handoff.
+io, ap = world(acct(verdict='ok', headroom=80))
+io.rows.append(row('w1:p3', 'working')); io.rows.append(row('w1:p4', 'working'))
+io.reports['local']['agents'] += [agent('w1:p3', acct(verdict='ok', headroom=80)),            # the same account
+                                  agent('w1:p4', acct(kind='codex', profile='@side', cli='codex')),
+                                  agent('w1:p5', acct(profile=None)), agent('w1:p6', None),
+                                  agent('w1:p7', dict(acct(), kind='--evil'))]
+assert io.refreshes == [], 'nothing before a report was read'
+step(ap)
+assert sorted(io.refreshes) == [('claude', '@work'), ('codex', '@side')], io.refreshes
+for _ in range(3):
+    step(ap)
+assert len(io.refreshes) == 2, 'not again inside five minutes'
+step(ap, A.HANDOFF_REFRESH)
+assert sorted(io.refreshes) == [('claude', '@work')] * 2 + [('codex', '@side')] * 2, io.refreshes
+assert A.HANDOFF_REFRESH == 300
+for kw in ({'dry_run': True}, {'handoff': False}):
+    io, ap = world(**kw)
+    for _ in range(4):
+        step(ap)
+    assert io.refreshes == [], kw
+# a kit that is slow or fails never stalls or breaks a pass
+io, ap = world()
+import threading
+gate = threading.Event()
+def slow(kind, profile):
+    gate.wait(5); raise RuntimeError('kit failed')
+io.capacity_refresh = slow
+now[0] += 60; ap.run_pass(); now[0] += 60; ap.run_pass()
+assert any(j.is_alive() for j in ap.plans.refresh_jobs), 'the pass returned while the kit was still busy'
+gate.set()
+for j in ap.plans.refresh_jobs:
+    j.join()
+step(ap)
+
+# L7: the map shows a reading as old as the kit said plus the age of the report that carried it.
+io, ap = world()
+step(ap)
+first = json.loads(io.saved)['machines'][0]['agents'][0]['account']['age_s']
+step(ap); step(ap)
+assert first == 40 and json.loads(io.saved)['machines'][0]['agents'][0]['account']['age_s'] == 160, io.saved
+assert A.aged_account(None, 5) is None and A.aged_account({'age_s': None}, 5) == {'age_s': None}
 
 # 8. A pane at its usage limit while its handoff is under way is not told to resume beside the new agent.
 io, ap = asked()
@@ -592,9 +805,9 @@ mode = lambda p: oct(stat.S_IMODE(os.lstat(p).st_mode))
 
 # The launch: one pick, ask mode, the old kind first, never the account that is running out;
 # a lease for a handoff; a workspace named after the old pane whose shell starts in its directory.
-info = io.handoff_launch('w1:p2', repo, ['claude,codex', 'cl aude', '', 7, 'claude', 'codex'], '@Work.Main')
+info = io.handoff_launch('w1:p2', repo, ['claude,codex', 'cl aude', '', 7, 'claude', 'codex'], '@work.main')
 assert info == {'pane': 'w9:p1', 'terminal': 'term_w9p1', 'workspace': 'w9', 'kind': 'claude', 'profile': '@spare'}, info
-assert ak_calls() == ['pick --kinds claude,codex --exclude @Work.Main --owner local:w1:p1 --max-age 300 --json',
+assert ak_calls() == ['pick --kinds claude,codex --exclude @work.main --owner local:w1:p1 --max-age 300 --json',
                       'lease claude @spare --owner local:w1:p1 --ttl 6h --purpose handoff'], ak_calls()
 assert open(os.path.join(AK, 'env.log')).read().splitlines() == ['AGENTKIT_PERMISSIONS=ask']
 made = workspaces()
@@ -603,8 +816,15 @@ args = made[0]['args']
 assert args[args.index('--label') + 1] == 'handoff w1:p2' and args[args.index('--cwd') + 1] == repo, args
 # Refused before anything reaches the kit: no profile to exclude, not a pane, not a real directory.
 before = (ak_calls(), workspaces())
-for bad in (None, '', 'work', '--exclude', '@a b', '@' + 'x' * 65, 7):
+import brain
+for bad in (None, '', 'work', '--exclude', '@a b', '@' + 'x' * 65, 7, '@Work.Main', '@' + 'x' * 33):
+    # L3: the kit's own profile rule (lowercase, 32) decides what can be an exclusion
+    assert not (isinstance(bad, str) and brain.PROFILE_RE.fullmatch(bad))
     assert 'no profile name to exclude' in refused(io.handoff_launch, 'w1:p2', repo, ['claude'], bad), bad
+    assert 'no profile name to exclude' in refused(io.handoff_ready, 'w1:p2', repo, bad), bad
+assert io.handoff_ready('w1:p2', repo, '@work') is True, 'L1: the same checks, with no launch'
+assert 'not a directory' in refused(io.handoff_ready, 'w1:p2', '/no/such/dir', '@work')
+assert 'not a pane id' in refused(io.handoff_ready, 'w1', repo, '@work')
 for bad in ('w1', 'w1:p2 x', '--label', None):
     assert 'not a pane id' in refused(io.handoff_launch, bad, repo, ['claude'], '@work'), bad
 link = os.path.join(os.path.dirname(repo), 'link')
@@ -617,6 +837,30 @@ assert (ak_calls(), workspaces()) == before, 'nothing reached the kit or Herdr'
 assert 'excluded account' in refused(io.handoff_launch, 'w1:p2', repo, ['claude'], '@spare')
 assert ak_calls()[2:] == ['pick --kinds claude --exclude @spare --owner local:w1:p1 --max-age 300 --json'], ak_calls()
 assert workspaces() == before[1]
+# M1b: a pick that states the chosen account's headroom at or under the kit's `low` threshold is
+# refused before the lease — the new agent must not land on an account that is itself running out.
+PICK = os.path.join(AK, 'pick-v2.json')
+pick_doc = json.load(open(PICK))
+def pick_with(headroom):
+    doc = dict(pick_doc)
+    if headroom != 'absent':
+        doc['headroom_pct'] = headroom
+    json.dump(doc, open(PICK, 'w'))
+for low in (0, 9.5, 20, 25):
+    pick_with(low)
+    n = len(ak_calls())
+    assert 'itself low on usage' in refused(io.handoff_launch, 'w1:p2', repo, ['claude'], '@work'), low
+    assert [c.split()[0] for c in ak_calls()[n:]] == ['pick'] and workspaces() == before[1], (low, ak_calls()[n:])
+assert H.HANDOFF_PICK_MIN == 25
+for fine in (26, 45, 100, None, 'absent'):
+    pick_with(fine)
+    got = io.handoff_launch('w1:p2', repo, ['claude'], '@work')
+    io.revive_release(got['kind'], got['profile'], got['workspace'])
+pick_with(20)
+io.revive_release(**dict((k, v) for k, v in io.revive_launch('PLAN_0', repo, ['claude']).items()
+                         if k in ('kind', 'profile', 'workspace')))   # a revive has no such floor: unchanged
+json.dump(pick_doc, open(PICK, 'w'))
+before = (ak_calls(), workspaces())
 # No account with room: the launch fails closed.
 os.rename(os.path.join(AK, 'pick-v2.json'), os.path.join(AK, 'pick-v2.off'))
 try:
@@ -626,12 +870,31 @@ except AssertionError:
     raise
 except Exception as exc:
     assert 'no account qualifies' in str(exc), exc
-assert not [c for c in ak_calls()[3:] if c.startswith('lease')] and workspaces() == before[1]
+assert not [c for c in ak_calls()[len(before[0]):] if c.startswith('lease')] and workspaces() == before[1]
 os.rename(os.path.join(AK, 'pick-v2.off'), os.path.join(AK, 'pick-v2.json'))
 # Giving up releases the lease and closes the workspace the daemon created, by its id.
 io.revive_release(info['kind'], info['profile'], info['workspace'])
 assert ak_calls()[-1] == 'lease release claude @spare --owner local:w1:p1', ak_calls()
 assert workspaces()[-1] == {'verb': 'close', 'args': ['w9']}, workspaces()
+
+# Freshness: the one refresh command, from values the kit's own rules accept; its answer is dropped.
+os.remove(os.path.join(AK, 'argv.log'))
+assert io.capacity_refresh('claude', '@work') is True
+assert ak_calls() == ['capacity claude @work --max-age 300 --json'] and H.CAPACITY_ARGV == ('--max-age', '300', '--json')
+for kind, profile in (('--json', '@work'), ('claude', '--self'), ('claude', '@Work'), ('cl aude', '@work'),
+                      (None, '@work'), ('claude', None), ('claude', '@' + 'x' * 33)):
+    assert io.capacity_refresh(kind, profile) is False, (kind, profile)
+assert len(ak_calls()) == 1, 'a value the kit would not accept never reaches it'
+open(os.path.join(AK, 'capacity-rc'), 'w').write('3')
+assert io.capacity_refresh('claude', '@work') is False, 'an unknown account is a failed refresh, nothing more'
+os.remove(os.path.join(AK, 'capacity-rc'))
+open(os.path.join(AK, 'capacity-sleep'), 'w').write('60')
+t0 = time.time()
+old_run = H.bounded_run
+H.bounded_run = lambda argv, data, limit, timeout, env=None: old_run(argv, data, limit, 1, env=env)
+assert io.capacity_refresh('claude', '@work') is False and time.time() - t0 < 20, 'a slow kit is cut off'
+H.bounded_run = old_run
+os.remove(os.path.join(AK, 'capacity-sleep'))
 # The revive launch is the same path and is unchanged: no exclusion, its own purpose and label.
 os.remove(os.path.join(AK, 'argv.log'))
 io.revive_launch('PLAN_1', repo, ['claude'])
@@ -768,10 +1031,129 @@ assert io.handoff_history()['launches'] == [5.0]
 os.unlink(rlog)
 io.revive_note(t - 10, 'P1')
 assert io.handoff_history()['launches'] == [t - 10]
-# An untrusted handoff log is not counted by revive (lenient, as with its own log), never a crash.
+# L4: an untrusted handoff log gives revive no hourly count at all (None: it waits); its per-plan
+# count, from its own log, is as it was.
 H.write_private(log, 'not json')
-assert io.revive_history() == [t - 10]
+assert io.revive_history() is None and io.revive_history('P1') == [t - 10]
 restore()
+assert io.revive_history() is not None
+
+# M1a/M3: the marks — who handed off, whom the daemon launched — in a private file with the same rules.
+marks = os.path.join(store.dir, H.HANDOFF_MARKS)
+assert io.handoff_marks() == []
+assert io.handoff_mark(t - 50, 'launched', 'local:w9:p1') and io.handoff_mark(t - 20, 'handed', 'local:w1:p2')
+assert mode(marks) == '0o600'
+assert H.AutopilotIO(H.Store(), 'w1:p1', None, None, quiet=True).handoff_marks() == [
+    (t - 50, 'launched', 'local:w9:p1'), (t - 20, 'handed', 'local:w1:p2')]
+for what, addr in (('closed', 'local:w1:p2'), ('handed', 'w1:p2'), ('handed', 'local:../x'), ('handed', None)):
+    assert io.handoff_mark(t, what, addr) is False, (what, addr)
+kept = open(marks).read()
+for name, text in (('not JSON', '{'), ('an entry that is not a mark', '{"launches": [[1, "local:w1:p2"]]}'),
+                   ('another shape', '{"marks": []}')):
+    H.write_private(marks, text)
+    assert io.handoff_marks() is None and io.handoff_mark(t, 'handed', 'local:w1:p2') is False, name
+os.unlink(marks); H.write_private(marks, kept); os.chmod(marks, 0o644)
+assert io.handoff_marks() is None, 'readable by others'
+os.unlink(marks); os.symlink(other, marks)
+assert io.handoff_marks() is None and io.handoff_mark(t, 'handed', 'local:w1:p2') is False, 'a symlink'
+os.unlink(marks)
+
+# L5: old handoff files do not pile up; a young file is never removed, nor anything the daemon did not name.
+for n in os.listdir(folder):
+    os.unlink(os.path.join(folder, n))
+def aged(name, age):
+    full = os.path.join(folder, name)
+    open(full, 'w').write('notes\n'); os.utime(full, (time.time() - age, time.time() - age))
+    return name
+old_one = aged('w1-p2-%016x.md' % 1, 8 * 86400)
+week = aged('w1-p2-%016x.md' % 2, 6 * 86400)
+stranger = aged('notes.txt', 30 * 86400)
+io.handoff_path('w1:p2')
+assert sorted(os.listdir(folder)) == sorted([week, stranger]), os.listdir(folder)
+many = [aged('w1-p3-%016x.md' % (100 + i), 7200 + i) for i in range(H.HANDOFF_KEEP + 5)]
+young = [aged('w1-p4-%016x.md' % (900 + i), 60 + i) for i in range(H.HANDOFF_KEEP + 5)]
+io.handoff_path('w1:p2')
+left = set(os.listdir(folder))
+assert set(young) <= left, 'nothing younger than an hour is removed, however many there are'
+assert not (set(many) | {week}) & left and stranger in left, sorted(left)
+for n in young[5:]:
+    os.utime(os.path.join(folder, n), (time.time() - 7200, time.time() - 7200))
+io.handoff_path('w1:p2')
+assert len([n for n in os.listdir(folder) if H.HANDOFF_NAME_RE.fullmatch(n)]) == H.HANDOFF_KEEP, 'the newest 50 stay'
+assert (H.HANDOFF_KEEP, H.HANDOFF_KEEP_AGE, H.HANDOFF_KEEP_YOUNG) == (50, 7 * 86400, 3600)
+for n in os.listdir(folder):
+    os.unlink(os.path.join(folder, n))
+
+# L2: the kit's command runs in its own session; on a timeout or too much output everything it started dies.
+import fleet_report as F, fleet_ui
+script = os.path.join(store.dir, 'slow-kit')
+pidfile = os.path.join(store.dir, 'slow-kit.pid')
+def grandchild_dies(body, timeout, limit):
+    if os.path.exists(pidfile):
+        os.remove(pidfile)
+    open(script, 'w').write('#!/bin/sh\nsleep 60 &\necho $! >"%s"\n%s\n' % (pidfile, body))
+    os.chmod(script, 0o700)
+    assert F.run_bounded([script], timeout, limit) is None
+    pid = int(open(pidfile).read())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    os.kill(pid, 9)
+    return False
+assert grandchild_dies('wait', 1, 100), 'a slow command is killed with what it started'
+assert grandchild_dies('head -c 4096 /dev/zero; wait', 10, 100), 'and so is one that prints too much'
+os.remove(script)
+
+# Profile names stay on the machine that holds them: a report made for another machine's daemon
+# (the module's own entry, `python3 -`) names none; the daemon's own in-process report keeps them.
+import base64, subprocess
+json.dump({'schema': 'sessions-v1', 'interface': 1, 'generated_at': '2026-11-28T10:05:00Z', 'sessions': [
+    {'kind': 'claude', 'cli': 'claude', 'provider': None, 'profile': '@secretname', 'posture': 'ask',
+     'started_at': '2026-11-28T10:00:00Z', 'herdr_pane': 'w1:p2', 'pid_verified': True,
+     'capacity': {'verdict': 'low', 'headroom_pct': 12, 'resets_at': '2026-11-28T15:00:00Z', 'age_s': 40}}]},
+    open(os.path.join(AK, 'ps.json'), 'w'))
+here = F.report({'w1:p2': repo})
+assert here['agents'][0]['account']['profile'] == '@secretname' and F.valid_report(here)
+assert here['agents'][0]['account']['cli'] == 'claude' and here['agents'][0]['account']['pid_verified'] is True
+panes_b64 = base64.b64encode(json.dumps({'w1:p2': repo}).encode()).decode()
+source = open(F.__file__).read()
+for argv, stdin in (([sys.executable, F.__file__, panes_b64], None),
+                    ([sys.executable, '-'], source.replace('PANES_B64 = None  # replaced by the daemon',
+                                                           "PANES_B64 = '%s'  #" % panes_b64, 1))):
+    out = subprocess.run(argv, input=None if stdin is None else stdin.encode(), stdout=subprocess.PIPE, check=True).stdout
+    assert b'secretname' not in out, 'the profile name left the machine'
+    away = json.loads(out.decode())
+    account = away['agents'][0]['account']
+    assert account['profile'] is None and account['verdict'] == 'low' and account['kind'] == 'claude', account
+    assert F.valid_report(away), 'the daemon accepts a report whose accounts name no profile'
+os.remove(os.path.join(AK, 'ps.json'))
+# M5: the two attribution fields are validated and carried; absent is "not verified", never a guess.
+sess = {'kind': 'claude', 'provider': None, 'profile': '@work', 'posture': 'ask', 'started_at': '2026-11-28T10:00:00Z',
+        'herdr_pane': 'w1:p2', 'capacity': None}
+assert F.session_account(sess)[2]['cli'] is None and F.session_account(sess)[2]['pid_verified'] is False
+assert F.session_account(dict(sess, cli='codex', pid_verified=True))[2]['pid_verified'] is True
+for bad in ({'cli': '--x'}, {'cli': 7}, {'pid_verified': 'yes'}, {'pid_verified': 1}):
+    assert F.session_account(dict(sess, **bad)) is None, bad
+full = F.session_account(dict(sess, cli='claude', pid_verified=True))[2]
+assert F.valid_account(full) and F.valid_account(dict(full, profile=None))
+assert not F.valid_account(dict(full, pid_verified=None)) and not F.valid_account(dict(full, cli='--x'))
+assert not F.valid_account(dict((k, v) for k, v in full.items() if k != 'cli')), 'a report names both fields'
+assert F.valid_account(dict((k, v) for k, v in full.items() if k not in ('cli', 'pid_verified')), strict=False), 'an older map'
+
+# L7: a reading is as old as the kit said plus the age of the map that carries it.
+reading = dict(full, verdict='critical', headroom_pct=4, resets_at='2026-11-28T15:00:00Z', age_s=200)
+assert fleet_ui.Account(reading).fresh and fleet_ui.Account(reading, 400).fresh
+assert not fleet_ui.Account(reading, 401).fresh and fleet_ui.Account(reading, 401).old
+doc = {'schema': F.FLEET_SCHEMA, 'daemon': {}, 'machines': [{'machine': 'local', 'label': 'Mac', 'agents_state': 'ok',
+       'plans_state': 'ok', 'plans': [], 'agents': [{'pane': 'w1:p2', 'kind': 'claude', 'state': 'working',
+       'account': reading}]}]}
+assert fleet_ui.agent_facet(fleet_ui.Index(doc).agents[0]) == 'attention'
+assert fleet_ui.agent_facet(fleet_ui.Index(doc, 500).agents[0]) != 'attention', 'on an old map the reading is old: it triggers nothing'
+assert 'old reading' not in H.account_phrase(reading, 400) and 'old reading' in H.account_phrase(reading, 401)
+assert 'old reading' not in H.account_phrase(reading)
 
 # The record: why a handoff started or was given up is a fixed word; nothing else is printed.
 io.record('local:w1:p2', 'claude', A.Decision('leave', 'handoff_failed', 'start_timeout'), 'left', False)
@@ -969,7 +1351,7 @@ def set_pane(pane, state=None, screen=None, turn=False, **kw):
 def session(pane, profile, verdict='low', headroom=12):
     return {'pid': 1, 'mode': 'interactive', 'kind': 'claude', 'cli': 'claude', 'provider': None,
             'profile': profile, 'cwd': checkout, 'started_at': '2026-11-28T10:00:00Z', 'posture': 'ask',
-            'herdr_pane': pane, 'capacity': {'verdict': verdict, 'headroom_pct': headroom,
+            'herdr_pane': pane, 'pid_verified': True, 'capacity': {'verdict': verdict, 'headroom_pct': headroom,
                                              'resets_at': stamp(now[0] + 7200), 'age_s': 40}}
 def sessions(*rows):
     json.dump({'schema': 'sessions-v1', 'interface': 1, 'generated_at': stamp(now[0]), 'sessions': list(rows)},
@@ -993,6 +1375,8 @@ def daemon():
     return io, A.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0, handoff=True)
 def step(ap, s=60):
     now[0] += s; ap.run_pass()
+    for job in ap.plans.refresh_jobs:
+        job.join()
 def events():
     return [json.loads(l) for l in open(os.environ['TELL_OUT']) if l.strip()]
 
@@ -1003,6 +1387,10 @@ sessions(session('w2:p1', '@work'), session('w1:p2', '@side', 'critical', 4), se
 io, ap = daemon()
 step(ap)
 assert picks() == [], 'one pass is not two'
+# The kit was asked to refresh each account in use, once, with the one fixed command.
+refreshes = lambda: sorted(c for c in ak_calls() if c.startswith('capacity'))
+assert refreshes() == ['capacity claude @own --max-age 300 --json', 'capacity claude @side --max-age 300 --json'], \
+    ('two at a time; the third waits for the next pass', refreshes())
 step(ap)
 assert picks() == [] and prompts() == [], 'the agents are working: the daemon waits for their turns to end'
 set_pane('w2:p1', 'idle')
@@ -1058,7 +1446,7 @@ set_pane('w1:p2', 'idle', READY)
 step(ap)
 assert picks()[1:] == ['pick --kinds claude --exclude @side --owner local:w1:p1 --max-age 300 --json'], picks()
 step(ap, A.HANDOFF_START + 1)
-assert ak_calls()[-1] == 'lease release claude @spare --owner local:w1:p1', ak_calls()
+assert [c for c in ak_calls() if c.startswith('lease release')] == ['lease release claude @spare --owner local:w1:p1'], ak_calls()
 closed = [json.loads(l) for l in open(os.path.join(HERDR, 'local', 'workspaces.log'))]
 assert [c['args'] for c in closed if c['verb'] == 'close'] == [['w10']], ('only the workspace this handoff created', closed)
 assert [p for p, _t in prompts()] == ['w2:p1', 'w9:p1'], 'the second old agent was never asked'
@@ -1090,6 +1478,11 @@ set_pane('w3:p1', 'idle')
 step(ap2); step(ap2)
 assert len(picks()) == 2, ('two launches this hour already', picks())
 
+# Every account in use was refreshed, none more often than once in five minutes, and nothing else was asked.
+asked = [c for c in ak_calls() if c.startswith('capacity')]
+assert set(asked) <= set('capacity claude %s --max-age 300 --json' % p for p in ('@own', '@side', '@work', '@third')), asked
+assert {'capacity claude @work --max-age 300 --json', 'capacity claude @side --max-age 300 --json'} <= set(asked), asked
+assert set(c.split()[0] for c in ak_calls()) == {'ps', 'pick', 'lease', 'capacity'}, 'nothing else reaches the kit'
 # Never: a key into a pane, or a close of anything but the one workspace the daemon gave up.
 calls = herdr_calls()
 assert not [a for a in calls if a[:2] == ['pane', 'send-keys']], 'no send-keys at all'

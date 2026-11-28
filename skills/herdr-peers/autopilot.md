@@ -637,6 +637,86 @@ fresh agent on an account with room.
 - **When.** The account's verdict is `low` or `critical` (coding-agents-kit's
   own thresholds) with a share left that the kit states, on a reading at
   most 10 minutes old — the kit's own age plus the age of the machine report
+  that carried it; its window resets more than 30 minutes away (a nearer
+  reset is cheaper to wait for); and the agent is working, or worked in the
+  last hour. The reading must be that agent's: the kit says it checked the
+  session's process (`pid_verified`), and the CLI of the session is the
+  agent Herdr sees in the pane. An agent with nothing under way is not
+  handed off, and neither is one whose account is unknown: no session row,
+  an unverified session, an old reading, an `unknown` verdict, no reset time
+  or no share trigger nothing. Nor is an agent already at its limit, the
+  daemon's own pane, the brain, an agent the daemon launched for a revive
+  that is under way or for a handoff in the last 24 hours, or a pane you
+  excluded or left out of scope.
+- **One interval of delay, not a second opinion.** The conditions must hold
+  at two passes in a row (a pass where they do not starts the count over).
+  The daemon reads a machine's report every five minutes at most, so the two
+  passes usually look at the same reading: the rule delays a handoff by one
+  interval and lets a reading that was withdrawn in between cancel it. It is
+  not a second measurement.
+- **Fresh readings: the kit asks the vendor.** The kit refreshes its usage
+  cache only when something asks it to. With `--handoff`, for each account
+  that has a session on the daemon's machine, the daemon runs
+  `ak capacity <kind> <@profile> --max-age 300 --json` at most once every
+  five minutes per account — one fixed command from values the kit's own
+  rules accept, no input, a bounded answer that is not read, 30 seconds, in
+  a worker so that a slow kit never stalls a pass, two at a time. **This
+  makes the kit query the vendor's usage endpoint for the accounts in use
+  about every five minutes while the daemon runs.** The next report reads
+  the result through `ak ps`. Never in a dry run, and never without
+  `--handoff`.
+- **It starts when the old agent ends its turn.** The daemon never types
+  into a working pane. Once the reading has held for two passes, and the
+  caps leave room, the agent gets no prose nudge and no loop prompt; when
+  its turn ends and its pane shows its own empty input line — no dialog,
+  login, usage limit or draft of yours — the handoff is launched. If the
+  reading stops holding first, the pane is treated as any other again.
+- **How.** An account with quota (`ak pick`, ask mode, the old lead's kind
+  first, else Claude), leased for six hours with `--purpose revive`; a
+  workspace of its own whose shell starts in the plan's checkout. Once the agent
+  is up the daemon writes a one-time ticket and sends one fixed prompt: run
+  `herdr-peers lead takeover --plan P --reason revive`, then `lead verify`, then
+  resume the plan from its state. The helper checks the ticket, that the pane is
+  in the workspace the daemon created, the running `--revive` daemon, the caps in
+  the lead record and its own two probes (protocol.md §12, *Revive*).
+- **A stalled plan whose lead is alive** is never taken from it: the fresh agent
+  is launched and the stalled lead is asked once to `lead handover` to it; when
+  it does, the new lead is told to resume.
+- **Caps.** One revive per plan per 6 hours, two per plan in all (then only you
+  are told), two an hour across the fleet (handoff launches, §7c, count in
+  that hour too). Every launch counts — takeover or
+  handover, taken, failed or timed out — in a private launch log under the
+  state dir, so a restart resets no cap; an agent that is not up in 3 minutes,
+  a takeover not done in 10, a handover not done in 15 is given up: its lease and
+  its workspace are released. The old lead's pane is never closed and never
+  sent keys; in handover mode it receives one typed prompt (the handover
+  request), and only when it is idle with no dialog, limit or human draft on it.
+- **Recorded.** `plan_revive_launched`, `plan_revive_briefed`,
+  `plan_handover_asked`, `plan_revived` and `revive_failed`, each with `why=`;
+  one `plan_revived` event reaches `--notify`; the map marks the revived lead
+  and `fleet ui` shows `↻ revived`.
+
+**Fail-closed:** every revive is launched through `ak pick`, so with
+`--revive` a missing `ak` or one older than 1.3.0 makes the daemon refuse to
+start, with a message naming the version it needs — it never runs a daemon
+that would only spend each plan's revive caps on launches that cannot work.
+Without `--brain` and `--revive` the kit stays optional: when `ak` is not
+installed, starting autopilot prints one line suggesting it and carries on.
+
+Login and consent screens stay yours: a revived agent that meets one is left
+there and you are told, like any pane.
+
+## 7c. Handoff before a usage limit (`--handoff`)
+
+The daemon knows each agent's account and how much of its usage is left
+(§9, *Accounts and usage*). With `--loop --handoff` — your starting it so is
+the grant — it acts on that before the limit is reached: an agent **on its
+own machine** whose account is close to its limit hands its work to one
+fresh agent on an account with room.
+
+- **When.** The account's verdict is `low` or `critical` (coding-agents-kit's
+  own thresholds) with a share left that the kit states, on a reading at
+  most 10 minutes old — the kit's own age plus the age of the machine report
   that carried it — at two passes in a row (a pass where it does not hold
   starts the count over); its window resets more than 30 minutes away (a
   nearer reset is cheaper to wait for); and the agent is working, or worked
@@ -654,11 +734,22 @@ fresh agent on an account with room.
   pane is treated as any other again.
 - **How.** An account with quota (`ak pick`, ask mode, the same kind first,
   else Claude, never the account that is running out: it is passed as
-  `--exclude`, and a pick that names it anyway is refused), leased for six
-  hours with `--purpose handoff`; a workspace of its own, labelled
-  `handoff <pane>`, whose shell starts in the old agent's directory (a real
-  directory on this machine, named by its canonical path). Once the new
-  agent is up and both panes can be prompted, the daemon asks the old one,
+  `--exclude`, and a pick that names it anyway is refused; nor an account
+  that is itself running out: the kit qualifies an account above a 10%
+  reserve while `low` starts at 25%, so a pick whose answer states a
+  headroom of 25% or less is refused), leased for six hours with
+  `--purpose handoff`; a workspace of its own, labelled `handoff <pane>`,
+  whose shell starts in the old agent's directory. That directory is the one
+  Herdr reports for the old pane — a real directory on this machine, named
+  by its canonical path — and the new agent is started there with the kit's
+  `--trust-cwd`: **that folder is pre-trusted for the new account**, without
+  the trust question you would have been asked. What cannot launch at all (no
+  such directory, a profile name the kit would not accept as an exclusion)
+  is refused before a launch is counted (`why=unlaunchable`). Once the new
+  agent is up and both panes can be prompted, the daemon checks that the old
+  pane still holds the same agent — the same kind in Herdr's listing, the
+  kit's session still naming that pane with the same account; a reused pane
+  id ends the handoff (`why=agent_changed`) — and asks the old one,
   once, with a fixed prompt: reach a safe point, start nothing new, write a
   handoff to the file the daemon names — the goal, what is done, what is in
   progress and its exact state, the next steps in order, the branch and
@@ -690,35 +781,54 @@ fresh agent on an account with room.
   file's content is never read into a prompt, a record, a log line or an
   event.
 - **After.** The handoff never closes the old pane and never sends it a key;
-  the screen pass goes on answering its dialogs as it does for any pane. It
-  is not nudged, loop-prompted or retried at its usage limit again by this
-  daemon: an agent that handed its work off and stopped is done, not stuck.
+  the screen pass goes on answering its dialogs as it does for any pane. For
+  24 hours it is not nudged, loop-prompted or retried at its usage limit: an
+  agent that handed its work off and stopped is done, not stuck. That mark
+  is kept in a private file (`handoff-marks.json`, read by the launch log's
+  rules), so a restarted daemon does not nudge it back into the same work.
   Its account is left as it is; when the window resets the pane is yours to
-  use. When it led a plan and did not run `lead handover`, the plan keeps
-  its lead record and nobody is prompted for it: look at the plan.
+  use. The agent the daemon launched is marked there too: it is not itself
+  handed off for 24 hours, so two accounts that are both low cannot pass the
+  work back and forth.
+- **A lead that does not hand over.** When the old agent led a plan and
+  still leads it 15 minutes after the handoff, nobody is running that plan:
+  it is recorded once (`handoff_lead_kept`), you are told once (a
+  `needs_human` event with the plan), and the handoff no longer keeps a
+  revive (§7b) from taking the plan.
 - **Caps.** One handoff per pane per 24 hours; two launches an hour across
   the fleet, counted together with revives. Every launch — also a failed one
   — is written to a private launch log (`handoff-log.json`, `0600`, time and
   pane address) before it is made, so a restart resets nothing. The logs
-  are read fail-closed for a handoff: a handoff or revive launch log that
-  exists but is a symlink, not this user's regular file, readable by group
-  or others, oversized or malformed launches nothing
-  (`handoff_failed`, `why=launch_log`, recorded once per pane).
+  are read fail-closed for a handoff: a handoff or revive launch log, or the
+  marks file, that exists but is a symlink, not this user's regular file,
+  readable by group or others, oversized or malformed launches nothing
+  (`handoff_failed`, `why=launch_log`, recorded once per pane). The cap is
+  shared both ways: while the handoff log cannot be trusted, a revive waits.
+  Handoff files do not pile up: when a new one is named, those older than 7
+  days and those beyond the newest 50 are removed, never one younger than an
+  hour.
 - **Giving up.** A failed launch (`why=launch`), a new agent that cannot be
   prompted 3 minutes after its launch (`why=start_timeout`), an old agent
   that cannot be asked within 15 minutes of the launch or a handoff that is
   not written and accepted 15 minutes after the ask (`why=handoff_timeout`),
-  a refused file (`why=handoff_refused`), or a prompt Herdr could not
-  deliver (`why=prompt_failed`; a prompt is never sent twice): the lease is
-  released and the workspace the daemon created is closed — never another
-  pane — with `handoff_failed` recorded and one event sent to `--notify`.
-  The old agent then goes on as before and meets its limit as it would have;
-  its pane is not handed off again for 24 hours.
+  a refused file (`why=handoff_refused`), an old pane that no longer holds
+  the same agent (`why=agent_changed`), or a prompt Herdr could not deliver
+  (`why=prompt_failed`; a prompt is never sent twice): the lease is released
+  and the workspace the daemon created is closed — never another pane — with
+  `handoff_failed` recorded and one event sent to `--notify`. An old agent
+  that had already been asked to stop is not left stopped on the daemon's
+  word: when its pane can be prompted (the same guards; within 15 minutes)
+  it gets one fixed prompt — the handoff was cancelled, carry on with your
+  work (`handoff_cancelled`) — and until then no nudge. After that it is
+  treated as any pane and meets its limit as it would have; it is not handed
+  off again for 24 hours.
 - **Recorded.** `agent_handoff_started` (with the verdict as `why=`) when
   the new agent is launched, `agent_handoff_asked` when the old one is
   asked, `agent_handed_off` when the new one is given the file,
-  `handoff_failed` (with `why=`) when it is given up; the first, the third
-  and the last reach `--notify` (`plan-event-v1`: `lead` is the old pane,
+  `handoff_failed` (with `why=`) when it is given up, `handoff_cancelled`
+  when an asked agent is told to carry on, `handoff_lead_kept` when a
+  handed-off lead kept its plan; the first, the third and the fourth reach
+  `--notify`, and the last one as `needs_human` (`plan-event-v1`: `lead` is the old pane,
   `plan` the plan it leads or null).
 
 **Fail-closed:** `--handoff` needs `--loop` and a coding-agents-kit 1.3.0 or
@@ -776,9 +886,15 @@ each agent started through `ak` carries its **account**: the kind and
 profile it runs on, the provider when it is not the CLI's own login,
 whether it asks or runs autonomously, and the kit's last cached reading of
 that account: the verdict (`ok`, `low`, `critical`, `unknown`), the share of
-usage left, when the binding window resets, and how old the reading is. The
-daemon queries no vendor and reads no login: the numbers are the ones the
-kit already keeps.
+usage left, when the binding window resets, how old the reading is, the CLI
+the session runs and whether the kit checked that its process is alive. The
+daemon itself queries no vendor and reads no login: the numbers are the ones
+the kit keeps. Without `--handoff` it never makes the kit query one either,
+so a reading is as old as the last `ak usage`, `ak pick` or `ak capacity`
+anybody ran. **With `--handoff` it has the kit refresh them** (§7c): for
+each account in use on its own machine the kit is asked, at most once every
+five minutes, for that account's capacity, and the kit then reads the
+vendor's usage endpoint when its own reading is older than that.
 
 An agent with no row — started without `ak`, or on a machine whose kit is
 missing or older — has no account on the map. That means **unknown**, never
@@ -788,9 +904,13 @@ missing or older — has no account on the map. That means **unknown**, never
 shows it on the agent's row (`@work 34%`, `@work LOW 12%`, `@work CRIT 4%`;
 `◷` after an old reading; just the share where the profile name is not
 kept) and in its detail, with the reset time. An agent whose fresh verdict is
-`critical` is listed under Attention. Profile names stay on the machine
-that holds them: the copies left on other machines keep the verdict, the
-share, the reset time and the age, and no profile name.
+`critical` is listed under Attention. A reading is as old as the kit said
+plus the age of the report and of the map that carry it: the map's age is
+counted in before a reading is called fresh. Profile names stay on the
+machine that holds them: a report made for the daemon of another machine
+names no profile (the daemon learns the kind, the provider and the usage of
+that machine's accounts, never their names), and the copies of the map left
+on other machines carry none either.
 
 Each agent on the map carries its session title and how long it has been in
 its state; each plan its progress (tasks done of the total, the current
@@ -972,7 +1092,11 @@ requests are then approved by this same autopilot), the repository's rules,
 the plan's gates, and review before a merge. The decision to hand off rests
 on the kit's cached usage numbers, which come from vendor endpoints that
 are unofficial: a wrong number can cause a handoff that was not needed, or
-miss one. Use `--exclude` for a pane you never want handed off.
+miss one. **To keep those numbers fresh the daemon has the kit query the
+vendor for each account in use on this machine about every five minutes**
+(`ak capacity`); without `--handoff` the daemon causes no such query. The
+new agent starts in the directory Herdr reports for the old pane, and that
+folder is trusted for the new account without the question being asked. Use `--exclude` for a pane you never want handed off.
 
 ## 13. Limits
 
@@ -987,11 +1111,16 @@ miss one. Use `--exclude` for a pane you never want handed off.
 - Accounts and usage are known only for agents started through `ak` on a
   machine whose kit answers `ak ps --json`; usage is as recent as the kit's
   cache. A handoff acts only on the daemon's own machine and moves only what
-  the old agent wrote down. What the daemon knows about a handoff lives in
-  its memory, apart from the launch log: after a daemon restart a handoff
-  that was under way is not finished — its new agent stays in the workspace
-  named `handoff <pane>`, for you to close or use — and a pane that had
-  handed its work off is treated as any pane again.
+  the old agent wrote down. A handoff under way lives in the daemon's
+  memory: after a daemon restart it is not finished — its new agent stays in
+  the workspace named `handoff <pane>`, for you to close or use, and an old
+  agent that had been asked is not told the handoff was cancelled. What is
+  kept across a restart is the launch log and the marks (who handed off,
+  whom the daemon launched), for 24 hours; a mark follows the pane id, so a
+  pane id reused within that day inherits it until the daemon sees the pane
+  gone. A handoff needs the kit's `pid_verified` and `cli` on the session
+  row: a kit whose `ak ps` does not state them shows usage and hands nothing
+  off.
 
 ### Of the loop
 
@@ -1028,7 +1157,7 @@ miss one. Use `--exclude` for a pane you never want handed off.
 | `start --loop --revive` refuses to start | `ak` is missing or older than 1.3.0 (`--revive` is fail-closed) | install or upgrade coding-agents-kit, or start without `--revive` |
 | `start --loop --handoff` refuses to start | `ak` is missing or older than 1.3.0, or its `ak ps --json` does not answer with `sessions-v1` (`--handoff` is fail-closed) | upgrade coding-agents-kit to a release with `ak ps`, or start without `--handoff` |
 | An agent shows no account on the map | it was not started through `ak`, its machine's kit has no `ak ps`, or `ak` is not on the `PATH` of a non-interactive shell there | start agents with `ak <kind> @profile`; `herdr-peers plans` on that machine shows what its report read |
-| An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is still working (the handoff starts when its turn ends) or shows a dialog, a login or your draft; it is on another machine, excluded or out of scope; the pane had a handoff in the last 24 hours; the hourly launch cap (shared with revives) is reached; or a launch log was refused (`why=launch_log`: `handoff-log.json` or `revive-log.json` in the state directory is not this user's private regular file, or is malformed — remove it) | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
+| An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is still working (the handoff starts when its turn ends) or shows a dialog, a login or your draft; it is on another machine, excluded or out of scope; the kit did not verify the session's process or names another CLI than the agent in the pane; the pane had a handoff, or was launched by one, in the last 24 hours; the hourly launch cap (shared with revives) is reached; or a launch log was refused (`why=launch_log`: `handoff-log.json`, `handoff-marks.json` or `revive-log.json` in the state directory is not this user's private regular file, or is malformed — remove it) | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
 | The brain is retired at once | its account's profile defaults to a mode that skips approvals (auto, bypass, accept edits), or its agent did not come up within two minutes | `autopilot status` (its brain line) or `autopilot logs` names why (`why=permission_mode`, the excluded `@profile`, or `why=start_timeout`); change that profile's default, or exclude it with `--brain-kinds` |
 | A queued plan does not start | it waits for its `after` plan or another plan of its repository; or `queue_blocked` named why: not approved (or edited or amended since), no lead, its lead works elsewhere, on another machine, in a directory this machine cannot see, or on another plan, it already began, or it is a `launch` item; in a sequential queue the items after it wait too | fix what the reason names; the daemon reads the queue again on the next report |
 | `lead verify` exits 5 | a machine of the plan could not be reached | wait until it answers, or pass `--allow-unreached` to accept the risk (recorded) |
@@ -1050,7 +1179,7 @@ Every rule above is pinned by the suite (`bash tests/run.sh <scope>`):
 | Lead appointment: the grant, `--as-lane`, fence F10 and the one order, `lead verify`, protocol 2 vs a frozen 1.3.0 receiver | `lead` (`appoint.sh`) and `autopilot` (the drill) |
 | `fleet ui`: hostile maps, cleaned text, read-only | `fleet_ui` |
 | Accounts and usage: the fixed `ak ps` call, a missing, old, slow or hostile answer, what the map and the remote copies carry, what the watcher draws | `autopilot` (`accounts.sh`), `fleet_ui` |
-| The handoff: the grant and its fail-closed start, the trigger and every reason not to, the wait for the turn's end, one pick that excludes the account, the two prompts word for word and once, the handoff file's checks, the caps shared with revive and the fail-closed launch logs across a restart, giving up and releasing, the resume record with and without the option | `autopilot` (`handoff.sh`) |
+| The handoff: the grant and its fail-closed start, the trigger and every reason not to, the wait for the turn's end, one pick that excludes the account, the two prompts word for word and once, the handoff file's checks, the caps shared with revive and the fail-closed launch logs across a restart, giving up and releasing, the cancellation told once, a lead that keeps its plan, the marks kept across a restart, the session's attribution, the refresh through `ak capacity`, the resume record with and without the option | `autopilot` (`handoff.sh`) |
 | No secret, prompt or screen text in any record | `security`, `autopilot` |
 
 ## 16. Environment reference

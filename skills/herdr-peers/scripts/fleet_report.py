@@ -6,10 +6,15 @@ helper imports it for `herdr-peers plans`; the autopilot daemon sends this
 very file on standard input to `python3 -` on another machine, so that
 machine needs no herdr-peers installed and no particular version.
 
-It only reads: the lead records and delegation logs under the state root,
-each plan's `state.json`, the git top level and branch of the working
+It writes nothing of its own but the daemon's map, when one is handed to it.
+It reads the lead records and delegation logs under the state root, each
+plan's `state.json`, the git top level and branch of the working
 directories it is given, and — when coding-agents-kit is there — the answer
 of `ak ps --json` (which account each agent runs on, and its cached usage).
+That one command is the kit's, not a plain read: as it lists the sessions it
+prunes its own records of sessions that have ended. Run for a daemon on
+another machine (`python3 -`), the report names no profile: an account's
+`profile` is null there, so profile names stay on the machine that holds them.
 Everything it reads is data: parsed with strict
 checks, never executed, and a file it cannot trust is reported as
 `unreadable`, never guessed. When the state root itself cannot be read the
@@ -22,6 +27,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -83,7 +89,7 @@ ACCOUNT_TS_RE = re.compile(r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?
 POSTURES = ('ask', 'auto')
 VERDICTS = ('ok', 'low', 'critical', 'unknown')
 ACCOUNT_KEYS = ('kind', 'profile', 'provider', 'posture', 'verdict', 'headroom_pct', 'resets_at',
-                'age_s')
+                'age_s', 'cli', 'pid_verified')
 
 
 def state_root():
@@ -662,8 +668,9 @@ def run_bounded(argv, timeout, limit):
     None. Never more than `limit` bytes are kept, and the child is killed
     when it is slow or prints too much."""
     try:
+        # Its own session: a slow or talkative child is killed with everything it started.
         proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, close_fds=True)
+                                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
     except (OSError, ValueError):
         return None
     chunks, size, ended = [], 0, False
@@ -688,7 +695,10 @@ def run_bounded(argv, timeout, limit):
     finally:
         try:
             if proc.poll() is None:
-                proc.kill()
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)   # the child leads its own group
+                except OSError:
+                    proc.kill()
             proc.wait(2)
         except (OSError, subprocess.SubprocessError):
             pass
@@ -735,8 +745,16 @@ def session_account(session):
     started = account_stamp(session.get('started_at'))
     if started is None:
         return None
+    # The CLI the session runs and whether the kit checked that its process is alive
+    # and its own: what ties the reading to the agent in the pane. Absent is unknown.
+    cli, verified = session.get('cli'), session.get('pid_verified')
+    if cli is not None and not (isinstance(cli, str) and ACCOUNT_KIND_RE.fullmatch(cli)):
+        return None
+    if verified is not None and not isinstance(verified, bool):
+        return None
     account = {'kind': kind, 'profile': profile, 'provider': provider, 'posture': session['posture'],
-               'verdict': None, 'headroom_pct': None, 'resets_at': None, 'age_s': None}
+               'verdict': None, 'headroom_pct': None, 'resets_at': None, 'age_s': None,
+               'cli': cli, 'pid_verified': verified is True}
     capacity = session.get('capacity')
     if capacity is not None:
         if not isinstance(capacity, dict):
@@ -806,9 +824,11 @@ def accounts():
 
 
 def valid_account(account, strict=True):
-    """True for no account, or one as `session_account` builds it. The map
-    (`strict` false) may also carry no profile — the copy left on other
-    machines — and keys this version does not know."""
+    """True for no account, or one as `session_account` builds it. Its profile
+    may be null: a report made for another machine's daemon names none, and
+    neither does the copy of the map left on other machines. The map
+    (`strict` false) may also lack `cli` and `pid_verified` and carry keys
+    this version does not know."""
     if account is None:
         return True
     if not isinstance(account, dict) or (strict and set(account) != set(ACCOUNT_KEYS)):
@@ -818,10 +838,12 @@ def valid_account(account, strict=True):
         return False
     if provider is not None and not (isinstance(provider, str) and ACCOUNT_KIND_RE.fullmatch(provider)):
         return False
-    if profile is None:
-        if strict:
-            return False
-    elif not (isinstance(profile, str) and PROFILE_RE.fullmatch(profile)):
+    if profile is not None and not (isinstance(profile, str) and PROFILE_RE.fullmatch(profile)):
+        return False
+    cli, verified = account.get('cli'), account.get('pid_verified')
+    if cli is not None and not (isinstance(cli, str) and ACCOUNT_KIND_RE.fullmatch(cli)):
+        return False
+    if not isinstance(verified, bool) and not (verified is None and not strict):
         return False
     if not isinstance(account.get('posture'), str) or account['posture'] not in POSTURES:
         return False
@@ -1406,10 +1428,11 @@ def check_queue_leads(queue, plans, panes, git):
                 break
 
 
-def report(panes=None, root=None, now=None, servers=None):
+def report(panes=None, root=None, now=None, servers=None, profiles=True):
     """The plans-v1 report of this machine. `panes` maps a pane id to its
     working directory, as Herdr lists them; it lets the report resolve each
-    agent's repository and a plan kept in a linked worktree."""
+    agent's repository and a plan kept in a linked worktree. With `profiles`
+    false — a report that leaves this machine — no account names its profile."""
     root = root or state_root()
     panes = clean_panes(panes)
     git = Git()
@@ -1425,6 +1448,8 @@ def report(panes=None, root=None, now=None, servers=None):
     for server, rec in newest_per_plan(found):
         out['plans'].append(describe_plan(root, server, rec, panes, git, now, logs))
     known = accounts() if panes else {}   # one `ak ps --json` per report; {} when the kit cannot say
+    if not profiles:
+        known = dict((pane, dict(account, profile=None)) for pane, account in known.items())
     for pane in sorted(panes):
         top, branch = git.lookup(panes[pane])
         out['agents'].append({'pane': pane, 'cwd': panes[pane], 'repo_root': top, 'branch': branch,
@@ -1468,7 +1493,8 @@ def main(encoded=None, fleet=None):
             panes = json.loads(text)
         except (ValueError, RecursionError):
             panes = None
-    out = report(panes)
+    # This entry is the one a daemon on another machine runs: profile names stay here.
+    out = report(panes, profiles=False)
     snapshot = decoded(fleet)
     if snapshot is not None:
         out['fleet'] = store_fleet(state_root(), snapshot)

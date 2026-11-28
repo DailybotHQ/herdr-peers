@@ -240,7 +240,7 @@ class Account(object):
     __slots__ = ('kind', 'profile', 'provider', 'posture', 'verdict', 'headroom', 'resets', 'age',
                  'fresh', 'old', 'cell', 'tone')
 
-    def __init__(self, row):
+    def __init__(self, row, lag=0):
         self.kind = clean(row.get('kind'), 32)
         self.profile = clean(row.get('profile'), 66)
         self.provider = clean(row.get('provider'), 32)
@@ -252,7 +252,8 @@ class Account(object):
         self.resets = parse_ts(row.get('resets_at')) if self.verdict else None
         age = row.get('age_s')
         self.age = age if self.verdict and _plain_number(age, whole=True) else None
-        self.fresh = self.age is not None and self.age <= ACCOUNT_OLD_AFTER
+        # A reading is as old as the kit said plus the age of the map that carries it.
+        self.fresh = self.age is not None and self.age + max(0, lag or 0) <= ACCOUNT_OLD_AFTER
         self.old = self.verdict is not None and not self.fresh
         # Without a profile name (a copy kept on another machine) the cell is just the share;
         # when there is no share either, it says what the `?` is about.
@@ -268,7 +269,7 @@ class Agent(object):
     __slots__ = ('key', 'machine', 'label', 'pane', 'kind', 'state', 'raw_state', 'mark',
                  'title', 'cwd', 'repo', 'branch', 'roles', 'since', 'search', 'account')
 
-    def __init__(self, machine, label, row):
+    def __init__(self, machine, label, row, lag=0):
         self.machine, self.label = machine, label
         self.pane = clean(row.get('pane'), 40)
         self.key = '%s:%s' % (machine, self.pane)
@@ -284,7 +285,7 @@ class Agent(object):
             if isinstance(item, dict) and item.get('role') in ROLE_MARK:
                 self.roles.append((clean(item.get('plan'), 128), item['role']))
         self.since = parse_ts(row.get('state_since'))
-        self.account = Account(row['account']) if isinstance(row.get('account'), dict) else None
+        self.account = Account(row['account'], lag) if isinstance(row.get('account'), dict) else None
         self.search = ' '.join([self.key, self.label, self.kind, self.raw_state, self.title,
                                 self.repo or self.cwd, self.branch]
                                + [p for p, _ in self.roles]
@@ -336,8 +337,9 @@ class Plan(object):
 class Index(object):
     """Everything the views need, built once per map change: O(agents + plans)."""
 
-    def __init__(self, fleet):
+    def __init__(self, fleet, lag=0):
         self.agents, self.plans, self.machines = [], [], []
+        self.lag = lag    # the map's own age when this index was built (seconds)
         self.queue_pos = {}    # machine/plan -> (position, length, state) in its repository's queue
         self.generated_at = parse_ts((fleet or {}).get('generated_at'))
         self.daemon = (fleet or {}).get('daemon') if isinstance((fleet or {}).get('daemon'), dict) else {}
@@ -355,7 +357,7 @@ class Index(object):
             default = clean(labels.get(mirror), 80) if mirror else ''
             label = clean(m.get('label'), 80) or (
                 (default or 'daemon host') if machine == 'local' else machine[:12])
-            agents = [Agent(machine, label, a) for a in m.get('agents') or [] if isinstance(a, dict)]
+            agents = [Agent(machine, label, a, lag) for a in m.get('agents') or [] if isinstance(a, dict)]
             plans = [Plan(machine, label, p) for p in m.get('plans') or [] if isinstance(p, dict)]
             queues = []
             for q in m.get('queues') or []:
@@ -1243,6 +1245,7 @@ class App(object):
         self.sel_target = None        # what is selected, kept across map changes
         self.scroll = 0
         self.dirty = True
+        self.index_at = 0.0
         self.width = self.height = 0
         self.screen, self.screen_at, self.screen_note = None, 0.0, ''
         self.message = ''
@@ -1250,10 +1253,15 @@ class App(object):
 
     # -- data --------------------------------------------------------------
     def refresh_data(self):
-        if self.source.poll() or self.index is None:
-            self.index = Index(self.source.fleet) if self.source.fleet else None
-            self.link = self.link_factory(self.source.fleet) if self.source.fleet else None
+        now = self.clock()
+        # Rebuilt on a new map, and once a minute so that a reading grows old with its map.
+        changed = self.source.poll() or self.index is None
+        if changed or now - self.index_at >= 60:
+            self.index_at = now
+            self.index = Index(self.source.fleet, self.source.age(now) or 0) if self.source.fleet else None
             self.dirty = True
+        if changed:
+            self.link = self.link_factory(self.source.fleet) if self.source.fleet else None
 
     @property
     def facet(self):
@@ -1669,7 +1677,7 @@ class CursesTerm(object):
 def snapshot(source, now, width=100, grouping='plan', facet=FOCUS):
     """The fleet view as plain text, once: for agents, pipes and checks."""
     source.poll()
-    index = Index(source.fleet) if source.fleet else None
+    index = Index(source.fleet, source.age(now) or 0) if source.fleet else None
     counts = facet_counts(index, grouping, '', now)
     out = [l.text().rstrip() for l in render_header(index, source.age(now), grouping, '', width,
                                                      source.error, facet, counts)]

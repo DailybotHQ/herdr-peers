@@ -321,7 +321,7 @@
                     "resets_at",
                     "age_s"
                   ],
-                  "description": "The account this agent runs on and the kit's last cached reading of its usage, as its machine's plans-v1 report carried it. Absent on a map from before 2.4.0; null when unknown (never \"no limit\"). A reading whose `age_s` is over 600 is old: it is shown as old and triggers nothing.",
+                  "description": "The account this agent runs on and the kit's last cached reading of its usage, as its machine's plans-v1 report carried it. Absent on a map from before 2.4.0; null when unknown (never \"no limit\"). `age_s` on the map includes the age of the report that carried the reading. A reading whose `age_s` plus the map's own age is over 600 is old: it is shown as old and triggers nothing.",
                   "properties": {
                     "kind": {
                       "type": "string",
@@ -334,7 +334,7 @@
                         "null"
                       ],
                       "pattern": "^@[A-Za-z0-9._-]{1,64}$",
-                      "description": "The kit's profile name (`@default` or `@name`). Null on the copies the daemon leaves on other machines: profile names stay on the daemon's machine."
+                      "description": "The kit's profile name (`@default` or `@name`). Null in a report made for another machine's daemon and in the copies of the map kept on other machines: profile names stay on the machine that holds them."
                     },
                     "provider": {
                       "type": [
@@ -382,6 +382,21 @@
                         "null"
                       ],
                       "description": "How old the kit's reading was, in seconds, when the report was made."
+                    },
+                    "cli": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "pattern": "^[a-z][a-z0-9-]{0,31}$",
+                      "description": "The CLI the kit's session runs (`sessions-v1` `cli`); null when the kit does not say. A handoff is decided only when it equals the agent kind Herdr reports for the pane."
+                    },
+                    "pid_verified": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ],
+                      "description": "True when the kit checked that the session's process is alive and its own (`sessions-v1` `pid_verified`); false when it did not or does not say. A reading that is not verified is shown and triggers nothing."
                     }
                   }
                 }

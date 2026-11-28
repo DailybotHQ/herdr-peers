@@ -21,9 +21,12 @@ changes bumped the minor version).
   beside the agent; `fleet ui` shows it on the agent's row (`@work 34%`,
   `@work LOW 12%`, `@work CRIT 4%`) and in the agent's view, lists an agent
   whose fresh verdict is `critical` under Attention, and marks a reading
-  older than 10 minutes as old (it triggers nothing). Profile names stay on
-  the daemon's machine: the copies of the map left on other machines keep
-  the usage and no profile name. No kit, an older or slow one, or an answer
+  older than 10 minutes as old (it triggers nothing), counting the age of
+  the report and of the map that carry it. The account also carries the
+  session's `cli` and whether the kit verified its process (`pid_verified`).
+  Profile names stay on the machine that holds them: a report made for the
+  daemon of another machine names no profile, and the copies of the map
+  left on other machines carry none. No kit, an older or slow one, or an answer
   that is not valid `sessions-v1` means no account — unknown, never "no
   limit" — and never fails a report. `plans-v1` and `fleet-v1` gain the
   optional `account` object on an agent row (additive: an older report or
@@ -62,14 +65,34 @@ changes bumped the minor version).
   `sessions-v1`. `start --resume` records it, and a resume record written by
   2.3.0 (no such key) is still accepted, read as off. Only this machine, a
   dry run and `--no-nudge` launch nothing, and no message can ask for one
-  (autopilot.md §7c, threats T56–T59).
+  (autopilot.md §7c, threats T56–T59). A reading triggers only when the kit
+  ties it to the agent (`pid_verified`, and the session's `cli` is the agent
+  Herdr sees in the pane; checked again before the old agent is asked). The
+  two passes are one interval of delay, not a second measurement. **With
+  `--handoff` the daemon has the kit refresh the readings**: for each
+  account in use on its machine it runs `ak capacity <kind> <@profile>
+  --max-age 300 --json` at most once every five minutes, which makes the
+  kit query the vendor's usage endpoint; without `--handoff` no such query
+  is caused. The agent a handoff launches is not itself handed off for 24
+  hours and a pick that states a headroom of 25% or less is refused, so two
+  low accounts cannot pass work back and forth. A pane that handed off is
+  left alone for 24 hours also by a restarted daemon (a private marks
+  file). An old agent that was asked and then given up on is told once to
+  carry on. A handed-off lead that still leads its plan after 15 minutes is
+  recorded (`handoff_lead_kept`) and reported (`needs_human`), and a revive
+  may then take the plan. The new agent starts in the directory Herdr
+  reports for the old pane, pre-trusted for the new account. Old handoff
+  files are pruned.
 
 ### Changed
 
 - **Revives and handoffs share the hourly launch cap.** The two launches an
   hour that `--revive` allows across the fleet now count handoff launches
   too, and two launches made at the same moment count as two (they could be
-  counted as one).
+  counted as one). While the handoff launch log cannot be trusted, a revive
+  waits.
+- **The kit's `ak ps` runs in its own session** and is killed with
+  everything it started when it is slow or prints too much.
 
 ## [2.3.0] - 2026-11-26
 

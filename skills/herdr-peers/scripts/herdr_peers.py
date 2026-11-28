@@ -1904,6 +1904,13 @@ HANDOFF_NAME_RE = re.compile(r'[A-Za-z0-9]{1,32}-[A-Za-z0-9]{1,32}-[0-9a-f]{16}\
 HANDOFF_MAX_BYTES = 32 * 1024
 HANDOFF_ADDR_RE = re.compile('local:' + PANE_RE)
 LAUNCH_LOG_BYTES = 65536           # a launch log read for a handoff is refused past this
+HANDOFF_MARKS = 'handoff-marks.json'   # [time, 'handed:<old pane>' | 'launched:<new pane>'], same rules as the log
+HANDOFF_MARK_RE = re.compile('(handed|launched):(local:' + PANE_RE + ')')
+HANDOFF_PICK_MIN = 25              # the kit's default `low` threshold: a pick at or under it is refused
+HANDOFF_KEEP = 50                  # handoff files kept, the newest; and none older than HANDOFF_KEEP_AGE
+HANDOFF_KEEP_AGE = 7 * 86400
+HANDOFF_KEEP_YOUNG = 3600          # a file younger than this is never pruned
+CAPACITY_ARGV = ('--max-age', '300', '--json')   # after `ak capacity <kind> <@profile>`: fixed
 UNKNOWN_DIR = 'unknown-screens'
 UNKNOWN_NAME_RE = re.compile(r'[0-9]{8}T[0-9]{6}Z-[a-z0-9]{1,16}-[0-9a-f]{12}\.txt')
 UNKNOWN_MAX = 50          # screens kept; the oldest goes first
@@ -3547,9 +3554,10 @@ def cmd_fleet_ui(args):
 ACCOUNT_OLD_AFTER = 600   # seconds: a usage reading older than this is shown as old
 
 
-def account_phrase(account):
+def account_phrase(account, lag=0):
     """An agent's account and usage for the `fleet` text, or '' when the map
-    names none (unknown). Every value goes through `safe()`."""
+    names none (unknown). `lag` is the map's own age: a reading is as old as
+    its `age_s` plus that. Every value goes through `safe()`."""
     if not isinstance(account, dict):
         return ''
     parts = [safe(account.get('profile') or '')[:66]]
@@ -3560,7 +3568,7 @@ def account_phrase(account):
         parts.append('%d%% left' % headroom)
     if isinstance(account.get('resets_at'), str):
         parts.append('resets %s' % safe(account['resets_at'])[:32])
-    if isinstance(age, int) and not isinstance(age, bool) and age > ACCOUNT_OLD_AFTER:
+    if isinstance(age, int) and not isinstance(age, bool) and age + max(0, lag or 0) > ACCOUNT_OLD_AFTER:
         parts.append('old reading')
     elif not isinstance(verdict, str):
         parts.append('no reading')
@@ -3612,7 +3620,7 @@ def cmd_fleet(args):
                 safe(agent.get('pane')), safe(agent.get('kind') or '-'), safe(agent.get('state') or '-'),
                 safe(agent.get('repo_root') or agent.get('cwd') or '-'),
                 (' @' + safe(agent['branch'])) if agent.get('branch') else '',
-                account_phrase(agent.get('account')),
+                account_phrase(agent.get('account'), age),
                 ('  (%s)' % roles) if roles else '',
                 ('  "%s"' % safe(agent['title'])[:60]) if agent.get('title') else ''))
     return EXIT_TIMEOUT if stale else EXIT_OK
@@ -4028,23 +4036,39 @@ class AutopilotIO(object):
         """The same launch for a handoff (autopilot.md §7c): never the account that
         is running out (`--exclude`, and a pick that names it anyway is refused),
         in a workspace whose shell starts in the old agent's directory."""
-        fleet_report = load_fleet_report()
+        self.handoff_ready(pane, cwd, profile)
+        return self.agent_launch('handoff', 'handoff %s' % pane, cwd, kinds,
+                                 'the old agent\'s directory', exclude=profile, floor=HANDOFF_PICK_MIN)
+
+    def handoff_ready(self, pane, cwd, profile):
+        """Raise unless a handoff of `pane` could be launched at all: a pane id, a
+        profile the kit itself would accept as an exclusion (its own rule,
+        lowercase), a canonical existing directory. Checked before a launch is
+        counted, so what can never launch spends no cap."""
+        import brain
         if not (isinstance(pane, str) and re.fullmatch(PANE_RE, pane)):
             raise Stop(EXIT_POLICY, 'not a pane id')
-        if not (isinstance(profile, str) and fleet_report.PROFILE_RE.fullmatch(profile)):
+        if not (isinstance(profile, str) and brain.PROFILE_RE.fullmatch(profile)):
             raise Stop(EXIT_POLICY, 'the account that is running out has no profile name to exclude')
-        return self.agent_launch('handoff', 'handoff %s' % pane, cwd, kinds,
-                                 'the old agent\'s directory', exclude=profile)
+        self.launch_directory(cwd, 'the old agent\'s directory')
+        return True
 
-    def agent_launch(self, purpose, label, directory, kinds, what, exclude=None):
-        """One fresh agent for a revive or a handoff: `ak pick` in ask mode (without
-        the `exclude`d profile), a lease that names its `purpose`, a workspace of
-        the daemon's own labelled `label` whose shell starts in `directory` — a
-        real directory on this machine, named by its canonical path."""
-        import brain
+    @staticmethod
+    def launch_directory(directory, what):
         root = os.path.realpath(directory) if isinstance(directory, str) else None
         if not root or root != directory or not os.path.isdir(root) or has_bad_control(root):
             raise Stop(EXIT_POLICY, '%s is not a directory on this machine' % what)
+        return root
+
+    def agent_launch(self, purpose, label, directory, kinds, what, exclude=None, floor=None):
+        """One fresh agent for a revive or a handoff: `ak pick` in ask mode (without
+        the `exclude`d profile), a lease that names its `purpose`, a workspace of
+        the daemon's own labelled `label` whose shell starts in `directory` — a
+        real directory on this machine, named by its canonical path. With a
+        `floor`, a pick whose answer states a headroom at or under it is refused:
+        the new agent must not land on an account that is itself running out."""
+        import brain
+        root = self.launch_directory(directory, what)
         ak = shutil.which('ak')
         if not ak:
             raise Stop(EXIT_ENV, 'ak is not on PATH')
@@ -4066,6 +4090,10 @@ class AutopilotIO(object):
         kind, profile, _launch, line = brain.launch_line(doc, ak)
         if exclude is not None and profile == exclude:
             raise Stop(EXIT_POLICY, 'ak pick named the excluded account')
+        headroom = doc.get('headroom_pct')
+        if floor is not None and isinstance(headroom, (int, float)) and not isinstance(headroom, bool) \
+                and not headroom > floor:   # a NaN is refused too
+            raise Stop(EXIT_POLICY, 'ak pick named an account that is itself low on usage')
         rc, _ = bounded_run([ak, 'lease', kind, profile, '--owner', self.brain_owner(),
                              '--ttl', REVIVE_LEASE_TTL, '--purpose', purpose], b'', 0, 30)
         if rc != 0:
@@ -4130,7 +4158,9 @@ class AutopilotIO(object):
         if plan is not None:
             return [t for t, p in self.revive_launches() if p == plan]
         handoffs = read_launch_log(os.path.join(self.store.dir, HANDOFF_LOG), HANDOFF_ADDR_RE.fullmatch)
-        return [t for t, _name in self.revive_launches() + (handoffs or []) if now - t < 3600]
+        if handoffs is None:
+            return None   # the shared hourly cap cannot be counted: a revive waits
+        return [t for t, _name in self.revive_launches() + handoffs if now - t < 3600]
 
     def revive_note(self, when, plan=None):
         items = self.revive_launches() + [(float(when), plan if isinstance(plan, str) else '-')]
@@ -4159,9 +4189,40 @@ class AutopilotIO(object):
         """Count one handoff launch in the private log before it is made: a new
         0600 file moved into place, never through a symlink. False when the log
         cannot be trusted or written — and then nothing is launched."""
-        path = os.path.join(self.store.dir, HANDOFF_LOG)
-        items = read_launch_log(path, HANDOFF_ADDR_RE.fullmatch)
-        if items is None or not isinstance(addr, str) or not HANDOFF_ADDR_RE.fullmatch(addr):
+        return self.launch_log_add(HANDOFF_LOG, HANDOFF_ADDR_RE, when, addr)
+
+    def handoff_marks(self):
+        """[(time, 'handed' | 'launched', address)]: the panes that handed their work
+        off and the panes the daemon launched for a handoff, from a private file
+        read by the launch log's fail-closed rules. None when it cannot be trusted."""
+        items = read_launch_log(os.path.join(self.store.dir, HANDOFF_MARKS), HANDOFF_MARK_RE.fullmatch)
+        if items is None:
+            return None
+        return [(t,) + HANDOFF_MARK_RE.fullmatch(name).groups() for t, name in items]
+
+    def handoff_mark(self, when, what, addr):
+        return self.launch_log_add(HANDOFF_MARKS, HANDOFF_MARK_RE, when, '%s:%s' % (what, addr))
+
+    def capacity_refresh(self, kind, profile):
+        """Have the kit refresh its cached reading of one account in use
+        (`ak capacity <kind> <@profile> --max-age 300 --json`): the kit reads the
+        vendor only when its own reading is older than five minutes. A fixed
+        argv from values the kit's own rules accept, no input, bounded output, a
+        timeout; the answer is dropped — the next report reads it through `ak ps`."""
+        import brain
+        ak = shutil.which('ak')
+        if not ak or not (isinstance(kind, str) and brain.KIND_RE.fullmatch(kind)) \
+                or not (isinstance(profile, str) and brain.PROFILE_RE.fullmatch(profile)):
+            return False
+        rc, _out = bounded_run([os.path.realpath(ak), 'capacity', kind, profile] + list(CAPACITY_ARGV),
+                               b'', 64 * 1024, 30)
+        return rc == 0
+
+    def launch_log_add(self, name, entry_re, when, entry):
+        path = os.path.join(self.store.dir, name)
+        items = read_launch_log(path, entry_re.fullmatch)
+        addr = entry
+        if items is None or not isinstance(addr, str) or not entry_re.fullmatch(addr):
             return False
         items = sorted(set(items + [(float(when), addr)]))[-REVIVE_LOG_MAX:]
         tmp = '%s.%s.tmp' % (path, binascii.hexlify(os.urandom(8)).decode('ascii'))
@@ -4195,10 +4256,36 @@ class AutopilotIO(object):
                 raise Stop(EXIT_POLICY, '%s is not a directory of this user' % folder)
             if stat.S_IMODE(info.st_mode) != 0o700:
                 os.chmod(folder, 0o700)
+            self.handoff_prune(folder)
         except OSError as exc:
             raise Stop(EXIT_POLICY, 'cannot make the handoff directory %s (%s)' % (folder, exc.strerror))
         return os.path.join(folder, '%s-%s.md' % (pane.replace(':', '-'),
                                                   binascii.hexlify(os.urandom(8)).decode('ascii')))
+
+    @staticmethod
+    def handoff_prune(folder):
+        """Old handoff files do not pile up: of the files the daemon named, those
+        older than HANDOFF_KEEP_AGE and those beyond the newest HANDOFF_KEEP are
+        removed — never one younger than an hour, never anything else."""
+        now, found = time.time(), []
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return
+        for name in names:
+            if not HANDOFF_NAME_RE.fullmatch(name):
+                continue
+            try:
+                found.append((os.lstat(os.path.join(folder, name)).st_mtime, name))
+            except OSError:
+                pass
+        found.sort(reverse=True)
+        for rank, (mtime, name) in enumerate(found):
+            if now - mtime >= HANDOFF_KEEP_YOUNG and (rank >= HANDOFF_KEEP or now - mtime > HANDOFF_KEEP_AGE):
+                try:
+                    os.unlink(os.path.join(folder, name))   # the entry itself: a link is not followed
+                except OSError:
+                    pass
 
     def handoff_check(self, path):
         """`absent` (not written yet), `ok` or `refused` for the handoff file at
@@ -4720,7 +4807,7 @@ def autopilot_options(store, pid):
 
 BRAIN_WHY_CLASSES = ('brain_replaced', 'brain_profile_excluded')
 BRAIN_WHY_RE = re.compile(r'[a-z_]{1,32}|@[A-Za-z0-9._-]{1,40}')
-HANDOFF_WHY_CLASSES = ('agent_handoff', 'agent_handoff_started', 'handoff_failed')
+HANDOFF_WHY_CLASSES = ('agent_handoff', 'agent_handoff_started', 'handoff_failed', 'handoff_lead_kept')
 HANDOFF_WHY_RE = re.compile(r'[a-z_]{1,32}')
 
 
