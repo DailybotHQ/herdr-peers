@@ -49,6 +49,10 @@ FILTERS = (FOCUS,) + FACETS
 FACET_LABEL = {'attention': 'Attention', 'active': 'Active', 'waiting': 'Waiting', 'done': 'Done', 'all': 'All'}
 FACET_SHORT = {'attention': 'A', 'active': 'Ac', 'waiting': 'W', 'done': 'D', 'all': 'All'}
 STALE_PLAN_AFTER = 24 * 3600   # an open plan whose state has not moved for this long needs attention
+ACCOUNT_OLD_AFTER = 600        # seconds: a usage reading older than this is old (shown so, triggers nothing)
+ACCOUNT_CELLS = 24             # the widest the account column of an agent row gets
+OLD_MARK = '◷'
+VERDICT_TAG = {'ok': '', 'low': 'LOW', 'critical': 'CRIT', 'unknown': '?'}
 # Why a plan is unreadable, as its machine's report says (2.1.0 maps).
 UNREADABLE_WHY = {'missing': 'no state.json where its lead record points',
                   'parse': 'its state.json does not parse (or is too large)',
@@ -224,9 +228,45 @@ class FileSource(object):
 
 # ====================================================================== model
 
+def _plain_number(value, whole=False):
+    return isinstance(value, int if whole else (int, float)) and not isinstance(value, bool) \
+        and value == value and value >= 0
+
+
+class Account(object):
+    """The account an agent runs on and the kit's cached reading of its usage,
+    as the map carries it: every text cleaned, every number checked. The
+    profile is empty on a copy of the map kept away from the daemon's machine."""
+    __slots__ = ('kind', 'profile', 'provider', 'posture', 'verdict', 'headroom', 'resets', 'age',
+                 'fresh', 'old', 'cell', 'tone')
+
+    def __init__(self, row):
+        self.kind = clean(row.get('kind'), 32)
+        self.profile = clean(row.get('profile'), 66)
+        self.provider = clean(row.get('provider'), 32)
+        self.posture = row.get('posture') if row.get('posture') in ('ask', 'auto') else ''
+        verdict = row.get('verdict')
+        self.verdict = verdict if isinstance(verdict, str) and verdict in VERDICT_TAG else None
+        headroom = row.get('headroom_pct')
+        self.headroom = int(headroom) if self.verdict and _plain_number(headroom) and headroom <= 100 else None
+        self.resets = parse_ts(row.get('resets_at')) if self.verdict else None
+        age = row.get('age_s')
+        self.age = age if self.verdict and _plain_number(age, whole=True) else None
+        self.fresh = self.age is not None and self.age <= ACCOUNT_OLD_AFTER
+        self.old = self.verdict is not None and not self.fresh
+        # Without a profile name (a copy kept on another machine) the cell is just the share;
+        # when there is no share either, it says what the `?` is about.
+        who = fit(self.profile, 12) or ('usage' if self.verdict in (None, 'unknown') else '')
+        parts = [who, VERDICT_TAG.get(self.verdict, '?' if not self.profile else ''),
+                 '%d%%' % self.headroom if self.headroom is not None else '', OLD_MARK if self.old else '']
+        self.cell = ' '.join(p for p in parts if p)
+        self.tone = 'dim' if self.old or not self.verdict else {'critical': 'bad', 'low': 'warn'}.get(
+            self.verdict, 'normal')
+
+
 class Agent(object):
     __slots__ = ('key', 'machine', 'label', 'pane', 'kind', 'state', 'raw_state', 'mark',
-                 'title', 'cwd', 'repo', 'branch', 'roles', 'since', 'search')
+                 'title', 'cwd', 'repo', 'branch', 'roles', 'since', 'search', 'account')
 
     def __init__(self, machine, label, row):
         self.machine, self.label = machine, label
@@ -244,9 +284,11 @@ class Agent(object):
             if isinstance(item, dict) and item.get('role') in ROLE_MARK:
                 self.roles.append((clean(item.get('plan'), 128), item['role']))
         self.since = parse_ts(row.get('state_since'))
+        self.account = Account(row['account']) if isinstance(row.get('account'), dict) else None
         self.search = ' '.join([self.key, self.label, self.kind, self.raw_state, self.title,
                                 self.repo or self.cwd, self.branch]
-                               + [p for p, _ in self.roles]).lower()
+                               + [p for p, _ in self.roles]
+                               + ([self.account.profile] if self.account else [])).lower()
 
 
 class Plan(object):
@@ -437,8 +479,12 @@ FACET_ORDER = {'attention': 0, 'active': 1, 'waiting': 2, 'done': 3, 'unreadable
 
 
 def agent_facet(agent):
-    """attention: waiting at a question or approval, or a state the map could not read;
+    """attention: waiting at a question or approval, a state the map could not read,
+    or an account whose fresh reading is `critical` (an old reading triggers nothing);
     active: working; waiting: free (idle or done). An agent is never done."""
+    account = agent.account
+    if account is not None and account.fresh and account.verdict == 'critical':
+        return 'attention'
     return {'working': 'active', 'idle': 'waiting'}.get(agent.state, 'attention')
 
 
@@ -698,8 +744,19 @@ def fit_line(line, width):
     return Line(out, line.target)
 
 
-def agent_cells(a, now, width, role=''):
-    """The row of one agent."""
+def account_column(agents):
+    """Cells the account column takes in a list of agent rows: the widest
+    cell among them, capped; 0 when none of them has an account, so a map
+    without accounts draws exactly as it always did."""
+    widest = 0
+    for a in agents:
+        if a.account is not None:
+            widest = max(widest, width_of(a.account.cell))
+    return min(widest, ACCOUNT_CELLS)
+
+
+def agent_cells(a, now, width, role='', acct=0):
+    """The row of one agent. `acct` is the width of the account column (0: none)."""
     line = Line(target=('agent', a.key))
     line.add('  ')
     line.add(ROLE_MARK.get(role, ' ') + ' ', 'accent' if role == 'lead' else 'dim')
@@ -708,6 +765,12 @@ def agent_cells(a, now, width, role=''):
     line.add(pad(a.raw_state + (' ' + duration(now - a.since) if a.since else ''), 13), a.state)
     line.add(pad(a.pane, 9), 'dim')
     rest = width - 36
+    if acct:
+        # Usage comes before the repository: on a narrow terminal it is what stays.
+        line.add(pad(a.account.cell if a.account else '', acct) + ' ', a.account.tone if a.account else 'dim')
+        rest -= acct + 1
+        if 0 < rest <= 20:
+            line.add(os.path.basename(a.repo) if a.repo else (a.cwd or '-'), 'repo')
     if rest > 20:
         where = os.path.basename(a.repo) if a.repo else (a.cwd or '-')
         if a.branch:
@@ -767,6 +830,7 @@ def render_list(groups, now, width):
     """Every line of the main list: group headers, the current task of a
     plan, and its agents. Pure; built once per change, drawn by window."""
     lines = []
+    acct = account_column(a for g in groups for _, a in g.members)
     for g in groups:
         lines.append(group_header(g, width))
         if g.kind == 'plan':
@@ -800,7 +864,7 @@ def render_list(groups, now, width):
                     line.add('  lead ' + it['lead'], 'dim')
                 lines.append(line)
         for role, a in g.members:
-            lines.append(agent_cells(a, now, width, role))
+            lines.append(agent_cells(a, now, width, role, acct))
         lines.append(Line())
     return [fit_line(l, width) for l in lines]
 
@@ -960,8 +1024,9 @@ def render_plan(plan, now, width):
     out.append(Line().add(' Group (%d)' % len(plan.members), 'section'))
     if not plan.members:
         out.append(Line().add('   nobody on the map works on this plan', 'dim'))
+    acct = account_column(a for _, a in plan.members)
     for role, a in plan.members:
-        out.append(agent_cells(a, now, width, role))
+        out.append(agent_cells(a, now, width, role, acct))
     summary = d.get('summary') if isinstance(d.get('summary'), list) else []
     if summary:
         out.append(Line())
@@ -986,6 +1051,35 @@ def render_plan(plan, now, width):
     return [fit_line(l, width) for l in out]
 
 
+def account_lines(account, now):
+    """The agent view's account block: who pays for this agent and how much
+    of its usage is left. Nothing when the map names no account (unknown)."""
+    if account is None:
+        return []
+    out = [Line(), Line().add(' Account', 'section')]
+
+    def row(key, value, style='normal'):
+        out.append(Line().add('   %-9s' % key, 'dim').add(value, style))
+    row('Kind', account.kind or '-')
+    row('Profile', account.profile or '(kept on its own machine)', 'normal' if account.profile else 'dim')
+    row('Provider', account.provider or "the CLI's own login")
+    row('Mode', {'ask': 'asks before acting', 'auto': 'autonomous'}.get(account.posture, '-'))
+    if account.verdict is None:
+        row('Usage', 'no reading', 'dim')
+        return out
+    row('Verdict', account.verdict + (' (old reading)' if account.old else ''), account.tone)
+    row('Left', '%d%%' % account.headroom if account.headroom is not None else 'unknown')
+    if account.resets is None:
+        row('Resets', 'unknown', 'dim')
+    else:
+        left = account.resets - now
+        row('Resets', time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(account.resets))
+            + (' (in %s)' % span(left) if left > 0 else ' (passed)'))
+    row('Read', (span(account.age) + ' ago' if account.age is not None else 'unknown')
+        + (' — old: shown, not acted on' if account.old else ''), 'dim' if account.old else 'normal')
+    return out
+
+
 def render_agent(a, index, now, width, screen=None, screen_note=None):
     """The agent view: who it is, where it works, its plans, its live screen."""
     out = [Line().add(' %s %s ' % (a.mark, a.key), a.state + '_badge').add('  ' + a.kind, 'kind'),
@@ -996,6 +1090,7 @@ def render_agent(a, index, now, width, screen=None, screen_note=None):
             ('Directory', a.cwd or '-')]
     for key, value in rows:
         out.append(Line().add(' %-11s' % key, 'section').add(value, 'normal'))
+    out.extend(account_lines(a.account, now))
     if a.roles:
         out.append(Line())
         out.append(Line().add(' Plans', 'section'))
@@ -1033,7 +1128,7 @@ HELP = [
     'p  group by plan: each plan with its lead (★), lanes (·) and successors (↳);',
     '   plans that need you first; agents working outside plans; agents doing nothing.',
     'r  group by repository     m  group by machine     u  each repository\'s plan queue',
-    '/  filter (pane, plan, repository, branch, title, machine)   esc clears it',
+    '/  filter (pane, plan, repository, branch, title, machine, profile)   esc clears it',
     '←→ [ ]  cycle the view   1-5  Attention, Active, Waiting, Done, All (per grouping, kept)',
     '   Attention: needs you (blocked, stalled, no lead, no movement for 24 h, unreachable).',
     '   Active: moving. Waiting: queued or free. Done: finished. The default is Attention + Active.',
@@ -1042,6 +1137,8 @@ HELP = [
     '',
     '● working   ◆ waiting at a question or approval   ○ idle   ? unknown',
     'Plan badges: BLOCKED, STALLED, NO LEAD need you; OPEN is running; DONE is finished.',
+    'Usage, when the agent\'s machine has coding-agents-kit: @profile and the share left',
+    '   (@work 34%); LOW or CRIT when it runs out (CRIT is under Attention); ◷ an old reading.',
 ]
 
 

@@ -271,3 +271,137 @@ assert_not_contains "and names no account" "$OUT" '"profile"'
 printf '%s\n' "$OUT" >"$WORK/plans-none.json"
 run python3 "$ROOT/tests/tools/validate_records.py" --doc "$ROOT/docs/schema/plans-v1.json" "$WORK/plans-none.json"
 assert_rc "a report without accounts validates against plans-v1" 0
+
+# --- the map carries the account; the copy left on other machines drops the profile name -------
+run python3 - "$AC_SCRIPTS" <<'PY'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import autopilot, fleet_report, herdr_peers
+now = [1000.0]
+ACCT = {'kind': 'claude', 'profile': '@work', 'provider': 'bedrock', 'posture': 'ask', 'verdict': 'low',
+        'headroom_pct': 12, 'resets_at': '2026-11-28T15:00:00Z', 'age_s': 40}
+class IO(object):
+    self_machine = None
+    def __init__(self): self.saved, self.sent, self.fleets = None, [], {}
+    def sources(self): return ['local', 'far']
+    def agents(self, m): return [{'pane': p, 'state': 'working', 'agent': 'claude', 'seq': 1, 'turn': 1,
+                                  'you': False, 'cwd': '/r', 'title': 't'} for p in ('w1:p2', 'w1:p3', 'w1:p4')]
+    def read(self, m, p): return ''
+    def state(self, m, p): return 'working'
+    def keys(self, *a): self.sent.append(a); return True
+    def prompt(self, m, p, t): self.sent.append((p, t)); return True
+    def record(self, *a, **k): pass
+    def warn(self, a, e): raise e
+    def label(self, m): return m
+    def identity(self): return {}
+    def plans(self, m, panes, fleet_text):
+        self.fleets[m] = fleet_text
+        return 'ok', {'plans': [], 'queues': [], 'agents': [
+            {'pane': 'w1:p2', 'cwd': '/r', 'repo_root': '/r', 'branch': 'main', 'account': dict(ACCT)},
+            {'pane': 'w1:p3', 'cwd': '/r', 'repo_root': '/r', 'branch': 'main', 'account': None},
+            {'pane': 'w1:p4', 'cwd': '/r', 'repo_root': '/r', 'branch': 'main'}]}   # an older report
+    def save_fleet(self, t): self.saved = t
+    def load_fleet(self): return None
+    def event(self, e, dry): pass
+io = IO()
+ap = autopilot.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0)
+ap.run_pass()
+fleet = json.loads(io.saved)
+assert fleet_report.valid_fleet(fleet)
+for m in fleet['machines']:
+    rows = dict((a['pane'], a) for a in m['agents'])
+    assert rows['w1:p2']['account'] == ACCT, (m['machine'], rows['w1:p2'])
+    assert rows['w1:p3']['account'] is None and rows['w1:p4']['account'] is None, rows
+# the copy handed to other machines: every account without its profile name, the rest kept
+now[0] += 400
+ap.run_pass()
+sent = [t for t in io.fleets.values() if t]
+assert sent, 'a later pass hands the machines the map'
+for text in sent:
+    assert '@work' not in text, 'no profile name leaves the daemon machine'
+    copy = json.loads(text)
+    assert fleet_report.valid_fleet(copy)
+    for m in copy['machines']:
+        rows = dict((a['pane'], a) for a in m['agents'])
+        assert rows['w1:p2']['account'] == dict(ACCT, profile=None), rows['w1:p2']
+        assert rows['w1:p3']['account'] is None and rows['w1:p4']['account'] is None
+        assert rows['w1:p2']['title'] is None and rows['w1:p2']['cwd'] is None
+body = {'schema': 'herdr-peers/fleet-v1', 'daemon': {}, 'machines': [{'machine': 'local', 'label': 'x', 'plans': [], 'agents': [
+    {'pane': 'w1:p1', 'account': dict(ACCT)}, {'pane': 'w1:p2', 'account': None}, {'pane': 'w1:p3'},
+    {'pane': 'w1:p4', 'account': 'not an object'}]}]}
+agents = autopilot.remote_copy(body)['machines'][0]['agents']
+assert [a['account'] for a in agents] == [dict(ACCT, profile=None), None, None, None], agents
+assert body['machines'][0]['agents'][0]['account']['profile'] == '@work', "the daemon's own map is not changed"
+# the daemon's own map keeps every field; nothing about an account is acted on in this pass
+assert io.sent == [], io.sent
+
+# `fleet` text: the account beside the agent, every value printable
+ph = herdr_peers.account_phrase
+assert ph(None) == '' and ph('x') == '' and ph([]) == ''
+assert ph(ACCT) == '  [account @work low 12% left resets 2026-11-28T15:00:00Z]', ph(ACCT)
+assert ph(dict(ACCT, verdict='ok', resets_at=None)) == '  [account @work 12% left]'
+assert ph(dict(ACCT, profile=None, verdict='critical', headroom_pct=4, resets_at=None)) == '  [account critical 4% left]'
+assert ph(dict(ACCT, age_s=601, resets_at=None)) == '  [account @work low 12% left old reading]'
+assert ph(dict(ACCT, age_s=600, resets_at=None)) == '  [account @work low 12% left]', 'ten minutes is still fresh'
+assert ph(dict(ACCT, verdict=None, headroom_pct=None, resets_at=None, age_s=None)) == '  [account @work no reading]'
+evil = 'x\x1b[2J\x07‮​' + 'y' * 300
+for bad in (dict(ACCT, profile=evil), dict(ACCT, verdict=evil), dict(ACCT, resets_at=evil),
+            dict(ACCT, headroom_pct=evil, age_s=evil), dict(ACCT, headroom_pct=True, age_s=True),
+            dict(ACCT, verdict=['low'], profile=['@x']), {}):
+    text = ph(bad)
+    assert len(text) < 200 and not any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f or c in '‮​' for c in text), repr(text)
+print('ok')
+PY
+assert_rc "the map carries each agent's account; remote copies keep the usage and drop the profile name" 0
+assert_eq "(scripted map account checks ran to their end)" "ok" "$OUT"
+
+# Through the helper: a loop pass with a kit that answers puts the accounts on the map.
+loop_world accountmap
+mkdir -p "$WORK/ak"
+run env PATH="$AC_BIN:$PATH" FAKE_AK_DIR="$WORK/ak" "$HELPER" autopilot --loop --once
+assert_rc "a loop pass with a kit that has no ps yet exits 0" 0
+assert_contains "(the kit was asked)" "$(cat "$WORK/ak/argv.log")" "ps --json"
+assert_not_contains "and puts no account on the map" "$(cat "$(fleet_file)")" '"profile"'
+cat >"$WORK/ak/ps.json" <<'JSON'
+{"schema": "sessions-v1", "interface": 1, "generated_at": "2026-11-28T10:05:00Z", "sessions": [
+ {"pid": 11, "mode": "interactive", "kind": "claude", "cli": "claude", "provider": null, "profile": "@work",
+  "cwd": "/work", "started_at": "2026-11-28T10:00:00Z", "posture": "ask", "herdr_pane": "w1:p1",
+  "capacity": {"verdict": "critical", "headroom_pct": 4, "resets_at": "2026-11-28T15:00:00Z", "age_s": 30}},
+ {"pid": 12, "mode": "interactive", "kind": "codex", "cli": "codex", "provider": null, "profile": "@default",
+  "cwd": "/work", "started_at": "2026-11-28T10:00:00Z", "posture": "auto", "herdr_pane": "w1:p2",
+  "capacity": {"verdict": "ok", "headroom_pct": 61, "resets_at": null, "age_s": 900}}]}
+JSON
+: >"$FAKE_HERDR_DIR/argv.log"
+run env PATH="$AC_BIN:$PATH" FAKE_AK_DIR="$WORK/ak" "$HELPER" autopilot --loop --passes 2 --interval 0
+assert_rc "a loop with a kit that answers exits 0" 0
+assert_eq "showing usage prompts and keys nobody" "0 0" "$(calls agent prompt) $(calls pane send-keys)"
+assert_eq "the kit is asked ps and nothing else" "0" "$(grep -vc '^ps --json$' "$WORK/ak/argv.log")"
+run env -u HERDR_ENV "$HELPER" fleet --json
+assert_rc "fleet --json with accounts exits 0" 0
+printf '%s\n' "$OUT" >"$WORK/fleet-accounts.json"
+assert_contains "the map names the account of an agent here" "$OUT" '"profile": "@work"'
+assert_contains "and its verdict" "$OUT" '"verdict": "critical"'
+run python3 "$ROOT/tests/tools/validate_records.py" --doc "$ROOT/docs/schema/fleet-v1.json" "$WORK/fleet-accounts.json"
+assert_rc "a map with accounts validates against fleet-v1" 0
+run "$HELPER" fleet
+assert_contains "fleet prints the account beside the agent" "$OUT" "[account @work critical 4% left resets 2026-11-28T15:00:00Z]"
+assert_contains "and says when a reading is old" "$OUT" "[account @default 61% left old reading]"
+# The other machine is handed the map of the pass before: a second run leaves it there.
+run env PATH="$AC_BIN:$PATH" FAKE_AK_DIR="$WORK/ak" "$HELPER" autopilot --loop --once
+run env HOME="$(box_home)" XDG_STATE_HOME="$(box_home)/.local/state" HERDR_ENV= "$HELPER" fleet --json
+assert_rc "the copy on the other machine is a map" 0
+printf '%s\n' "$OUT" >"$WORK/fleet-remote.json"
+assert_contains "it keeps the verdict" "$OUT" '"verdict": "critical"'
+assert_contains "and the share left" "$OUT" '"headroom_pct": 4'
+assert_not_contains "and no profile name" "$OUT" '@work'
+assert_not_contains "of any account" "$OUT" '@default'
+run python3 "$ROOT/tests/tools/validate_records.py" --doc "$ROOT/docs/schema/fleet-v1.json" "$WORK/fleet-remote.json"
+assert_rc "the remote copy validates against fleet-v1" 0
+run env HOME="$(box_home)" XDG_STATE_HOME="$(box_home)/.local/state" HERDR_ENV= "$HELPER" fleet
+assert_contains "fleet there prints the usage without a profile" "$OUT" "[account critical 4% left resets 2026-11-28T15:00:00Z]"
+run "$HELPER" fleet ui --snapshot --filter all --group machine --width 120
+assert_contains "fleet ui shows the account on the agent's row" "$OUT" "@work CRIT 4%"
+run "$HELPER" fleet ui --snapshot --filter attention --group machine --width 120
+assert_contains "and lists the agent whose fresh verdict is critical under Attention" "$OUT" "@work CRIT 4%"
+export XDG_STATE_HOME=$LOOP_XDG_STATE

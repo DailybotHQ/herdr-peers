@@ -9,6 +9,28 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- **Accounts and usage on the map.** When a machine has coding-agents-kit
+  and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
+  it once — one fixed command, no input, 10 seconds, at most 256 KiB, the
+  answer validated whole before any of it is used — and each agent started
+  through `ak` carries its `account`: kind, profile, provider, whether it
+  asks or runs autonomously, and the kit's cached reading (verdict, share of
+  usage left, reset time, age of the reading). `herdr-peers fleet` prints it
+  beside the agent; `fleet ui` shows it on the agent's row (`@work 34%`,
+  `@work LOW 12%`, `@work CRIT 4%`) and in the agent's view, lists an agent
+  whose fresh verdict is `critical` under Attention, and marks a reading
+  older than 10 minutes as old (it triggers nothing). Profile names stay on
+  the daemon's machine: the copies of the map left on other machines keep
+  the usage and no profile name. No kit, an older or slow one, or an answer
+  that is not valid `sessions-v1` means no account — unknown, never "no
+  limit" — and never fails a report. `plans-v1` and `fleet-v1` gain the
+  optional `account` object on an agent row (additive: an older report or
+  map without it is read as before). **The kit's `ak ps` is not released
+  yet**: this is written against the provisional `sessions-v1` and shows
+  nothing until a kit that has it is installed.
+
 ## [2.3.0] - 2026-11-26
 
 Autopilot can come back by itself after a restart. The protocol and every

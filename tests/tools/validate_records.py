@@ -3,7 +3,7 @@
 JSON document (--doc) against docs/schema/lanes-v1.json.
 
 Standard library only; implements exactly the JSON Schema keywords that
-schema uses: type (incl. lists), const, enum, pattern, required, properties,
+schema uses: type (incl. lists and `number`), const, enum, pattern, required, properties,
 additionalProperties: false, items. Unknown keywords in the schema are an error, so
 the validator can never silently ignore a rule.
 

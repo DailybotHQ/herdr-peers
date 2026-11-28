@@ -1630,6 +1630,9 @@ class PlanLoop(object):
                                'state_since': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(since))
                                if since else None,
                                'repo_root': repo.get('repo_root'), 'branch': repo.get('branch'),
+                               # The account it runs on and its cached usage, as its machine's
+                               # kit reports them; None is unknown, never "no limit".
+                               'account': repo.get('account'),
                                'plans': roles.get(row['pane'], [])})
             plans = []
             for plan in report.get('plans', []):
@@ -1905,7 +1908,8 @@ def remote_copy(body):
     daemon's machine. Per plan its identity, class, blocker class, progress
     digest and counts, current task, addresses, epoch, update time and
     repository root — never its detail (summary, task list, blocker text);
-    per agent no session title and no working directory."""
+    per agent no session title, no working directory and no profile name (the
+    account keeps its kind, provider, posture and the usage reading)."""
     out = dict(body, machines=[])
     for m in body['machines']:
         plans = []
@@ -1913,7 +1917,11 @@ def remote_copy(body):
             q = dict((k, p.get(k)) for k in REMOTE_PLAN_KEYS)
             q['detail'] = None  # the summary, task list and blocker text stay on the daemon's machine
             plans.append(q)
-        agents = [dict(a, title=None, cwd=None) for a in m.get('agents') or []]
+        agents = []
+        for a in m.get('agents') or []:
+            account = a.get('account')
+            agents.append(dict(a, title=None, cwd=None,
+                               account=dict(account, profile=None) if isinstance(account, dict) else None))
         out['machines'].append(dict(m, plans=plans, agents=agents))
     return out
 

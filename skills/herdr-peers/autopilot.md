@@ -740,8 +740,9 @@ missing or older — has no account on the map. That means **unknown**, never
 "no limit". A reading older than 10 minutes is shown as old.
 
 `herdr-peers fleet` prints the account beside each agent, and `fleet ui`
-shows it on the agent's row (`@work 34%`, `@work LOW 12%`, `@work CRIT 4%`)
-and in its detail, with the reset time. An agent whose fresh verdict is
+shows it on the agent's row (`@work 34%`, `@work LOW 12%`, `@work CRIT 4%`;
+`◷` after an old reading; just the share where the profile name is not
+kept) and in its detail, with the reset time. An agent whose fresh verdict is
 `critical` is listed under Attention. Profile names stay on the machine
 that holds them: the copies left on other machines keep the verdict, the
 share, the reset time and the age, and no profile name.
@@ -1001,7 +1002,7 @@ Every rule above is pinned by the suite (`bash tests/run.sh <scope>`):
 | The brain: the launch line, the closed action lists, answers, the approval it may get, the sweep of a killed daemon's leftovers | `brain` |
 | Lead appointment: the grant, `--as-lane`, fence F10 and the one order, `lead verify`, protocol 2 vs a frozen 1.3.0 receiver | `lead` (`appoint.sh`) and `autopilot` (the drill) |
 | `fleet ui`: hostile maps, cleaned text, read-only | `fleet_ui` |
-| Accounts and usage: the fixed `ak ps` call, a missing, old, slow or hostile answer, what the map and the remote copies carry, what the watcher draws | `autopilot` (`autopilot_loop.sh`), `fleet_ui` |
+| Accounts and usage: the fixed `ak ps` call, a missing, old, slow or hostile answer, what the map and the remote copies carry, what the watcher draws | `autopilot` (`accounts.sh`), `fleet_ui` |
 | The handoff: the grant, the trigger and every reason not to, one pick that excludes the account, the two prompts, the handoff file's checks, the caps shared with revive, giving up and releasing | `autopilot` (`handoff.sh`) |
 | No secret, prompt or screen text in any record | `security`, `autopilot` |
 

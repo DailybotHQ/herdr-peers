@@ -3537,6 +3537,29 @@ def cmd_fleet_ui(args):
         return EXIT_OK
 
 
+ACCOUNT_OLD_AFTER = 600   # seconds: a usage reading older than this is shown as old
+
+
+def account_phrase(account):
+    """An agent's account and usage for the `fleet` text, or '' when the map
+    names none (unknown). Every value goes through `safe()`."""
+    if not isinstance(account, dict):
+        return ''
+    parts = [safe(account.get('profile') or '')[:66]]
+    verdict, headroom, age = account.get('verdict'), account.get('headroom_pct'), account.get('age_s')
+    if isinstance(verdict, str) and verdict != 'ok':
+        parts.append(safe(verdict)[:12])
+    if isinstance(headroom, (int, float)) and not isinstance(headroom, bool):
+        parts.append('%d%% left' % headroom)
+    if isinstance(account.get('resets_at'), str):
+        parts.append('resets %s' % safe(account['resets_at'])[:32])
+    if isinstance(age, int) and not isinstance(age, bool) and age > ACCOUNT_OLD_AFTER:
+        parts.append('old reading')
+    elif not isinstance(verdict, str):
+        parts.append('no reading')
+    return '  [account %s]' % ' '.join(p for p in parts if p)
+
+
 def cmd_fleet(args):
     """The map the autopilot loop keeps: read-only, from this machine's
     copy, and usable outside a pane. Stale or missing is said, not hidden."""
@@ -3578,10 +3601,11 @@ def cmd_fleet(args):
         for agent in machine.get('agents') or []:
             roles = ', '.join('%s of %s' % (safe(r.get('role')), safe(r.get('plan')))
                               for r in agent.get('plans') or [])
-            print('  agent %-10s %-8s %-8s %s%s%s%s' % (
+            print('  agent %-10s %-8s %-8s %s%s%s%s%s' % (
                 safe(agent.get('pane')), safe(agent.get('kind') or '-'), safe(agent.get('state') or '-'),
                 safe(agent.get('repo_root') or agent.get('cwd') or '-'),
                 (' @' + safe(agent['branch'])) if agent.get('branch') else '',
+                account_phrase(agent.get('account')),
                 ('  (%s)' % roles) if roles else '',
                 ('  "%s"' % safe(agent['title'])[:60]) if agent.get('title') else ''))
     return EXIT_TIMEOUT if stale else EXIT_OK
