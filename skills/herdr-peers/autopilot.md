@@ -9,7 +9,8 @@ keeps a decision agent of its own for the few cases its rules cannot decide;
 with `--appoint` it lets a plan whose lead and successors are gone continue
 under a lane you allowed in advance; with `--handoff` it moves the work of
 an agent that is about to run out of usage to a fresh agent on an account
-with room.
+with room; with `--adopt` it gets a pending plan that nobody is carrying
+taken up again.
 
 It is not a protocol party: it sends no ask, reply or notice, and no message
 can start it, stop it or change what it does ([protocol.md](protocol.md) §13).
@@ -27,8 +28,8 @@ herdr-peers autopilot stop                     # alias: off
 ```
 
 Add `--brain` for the decision agent (§6), `--appoint` for lead
-appointment (§7), `--revive` (§7b) and `--handoff` (§7c) only when you want
-them. After a reboot or a Herdr restart,
+appointment (§7), `--revive` (§7b), `--handoff` (§7c) and `--adopt` (§7d)
+only when you want them. After a reboot or a Herdr restart,
 run `start` again with the same options (`status` showed them) — or start it
 with `--resume` once and let `herdr-peers autopilot resume` bring it back (§2).
 
@@ -136,7 +137,7 @@ option. A
 record that is not exactly what `start --resume` writes — another shape, a
 symlink or a second hard link, a file another user could write, an
 option-shaped value — is refused (exit 4) and nothing starts. Everything the start checks is checked
-again (`--brain` and `--revive` still need coding-agents-kit), and a resumed
+again (`--brain`, `--revive` and `--adopt` still need coding-agents-kit), and a resumed
 `--brain` launches a new brain, as any start does.
 
 Nothing runs `resume` for you: herdr-peers still installs no login item.
@@ -188,6 +189,7 @@ server, in either mode: a second one is refused (exit `4`). It stops on
 | `--no-nudge` | Never prompt an agent: not one that stopped by asking in prose, not one at its usage limit. Menus are still accepted. |
 | `--loop` | Also keep every open plan running to its end, on every enabled machine ([§5](#5-the-plan-loop---loop)). Without it nothing in §5 happens. |
 | `--appoint` | With `--loop`, **only on your word**: when a plan whose lead record carries your appointment grant (`lead claim --allow-appointment`) has lost its lead and every successor for 15 minutes (`HERDR_PEERS_AUTOPILOT_APPOINT_GRACE`) with no progress, ask its first live lane to take the lead (`lead takeover --as-lane`, which checks again). A lead at its usage limit counts only after the screen pass gave up on it. At most two appointments per plan; events `plan_appointment_prompted` and `plan_appointed` reach `--notify` ([protocol.md](protocol.md) §12). |
+| `--adopt` | With `--loop`, **only on your word**: take up the pending plans nobody is carrying ([§7d](#7d-adopting-a-pending-plan---adopt)). The one idle agent of a pending plan's checkout is asked once to claim and continue it; a plan with no agent left gets one fresh agent, on the daemon's own machine. Needs coding-agents-kit 1.3.0 or later, fail-closed. Without it pending plans are shown (§5.5, §9) and nothing is done about them. |
 | `--notify "<command>"` | With `--loop`: run that command when a plan stalls, is blocked, loses its lead or completes ([§8](#8-telling-you---notify)). |
 | `--catch-up` | Also continue agents that had already stopped to ask before autopilot first looked at their machine. Without it, autopilot only continues stops that happen while it runs. |
 
@@ -285,7 +287,10 @@ A plan is watched when a lead record names it and its state file
 (`state.json` in the plan's directory — the `.dwp`, `plans`, `<id>` path
 components that `DWP_PLAN` ids resolve with — under the git top level of the lead pane's
 working directory, else under the record's repository root) can be read. A
-plan with no lead record is not watched. Each machine answers for itself:
+plan with no lead record is not watched: the loop of this section never
+prompts anybody for it. It is still **seen** — a plan that is not finished
+and that no lead record names is a *pending* plan (§5.5), shown on the map,
+and taken up only with `--adopt` (§7d). Each machine answers for itself:
 its lead records, its plans and its paths are on its own disk.
 
 - On the daemon's machine the report is read in process (`herdr-peers
@@ -387,6 +392,64 @@ held for the appointment grace (15 minutes,
 `fleet ui` shows every queue (key `u`): each plan's place, state, whether it
 starts next or why it cannot; a plan's own row shows its place (`queue 2/3`).
 `herdr-peers fleet` lists them. The map carries plan ids and states only.
+
+### 5.5 Pending plans
+
+A plan can be unfinished with nobody carrying it: its agent closed, ran out
+of usage, or never claimed the lead. Such a plan has no lead record, so
+nothing in §5.1–§5.4 sees it. Each machine's report therefore also lists
+its **pending plans**. A plan is pending when all of these hold:
+
+- it is a plan directory under the plans directory of a **known
+  repository** of that machine;
+- its class is `open` or `blocked` (a completed or unreadable plan is never
+  pending);
+- no lead record on that machine names it (a led plan is §5.1's);
+- its state file changed in the last **14 days**. An older plan is
+  abandoned, not pending: it is not reported and never acted on.
+
+**Known repositories** are the repositories the machine's listed agents
+work in, plus the ones that machine's report saw in the last **30 days** —
+so a repository whose last agent closed is still looked at. The report
+keeps them in one small private file in the machine's own herdr-peers state
+root (`known-repos.json`, `0600`, written as a new file moved into place,
+never read or written through a symlink): canonical repository paths and
+the time each was last seen, at most 128, the oldest dropped first. A file
+that is not this user's private regular file of that exact shape is ignored
+and replaced: the report then knows only the repositories of the agents
+listed now. It names paths of that machine only and never leaves it.
+
+The scan only reads, and it is bounded: at most 256 entries of one
+repository's plans directory are looked at and at most 64 pending plans are
+reported per machine, the most recently changed first; a plan directory or
+state file reached through a symlink that leaves the repository is skipped;
+a repository that cannot be read is skipped and never fails the report.
+
+For each pending plan the report carries its id, its repository, its class,
+its progress (tasks done of the total, the current task), the time its
+state last changed, the agents working in its checkout — the panes whose
+working directory is inside the working tree that holds the plan — and
+three facts the daemon judges it by:
+
+- `approved` — the last approval-or-amendment event in its journal is an
+  approval that cites the plan's live contract id and the digest of its
+  markdown as they are now (the rule of §5.4);
+- `began` — a task start is in its journal, or a task is left pending after
+  one completed;
+- `tracked` — any file of the plan's directory is tracked by git in that
+  repository. When git cannot answer, the plan counts as tracked.
+
+What "pending" means is read from the plan's own state files — the state
+file's status, checkpoint and blocker, the shape the plan tool declares
+stable — and from its journal. When the plan tool ships a versioned status
+command of its own, that command replaces this reading; the list the report
+carries does not change.
+
+**Shown always, acted on only with the grant.** Pending plans are on the
+map, in `herdr-peers fleet` and in `fleet ui` (§9) with no option at all:
+that is reading. The daemon prompts nobody and launches nothing for one
+unless you started it with `--adopt` (§7d). It never writes a plan file, a
+queue file or a lead record, with or without the grant.
 
 ## 6. The brain (`--brain`)
 
@@ -795,13 +858,177 @@ It is not a way around a limit: the new agent runs on another of **your**
 accounts, the one `ak pick` finds with room. When no account qualifies the
 launch fails, the handoff is given up, and you are told.
 
+## 7d. Adopting a pending plan (`--adopt`)
+
+Every pending plan is on the map (§5.5). With `--loop --adopt` — your
+starting it so is the grant — the daemon also gets the ones nobody is
+carrying taken up again: the idle agent of the plan's checkout is **asked**
+to claim it and go on, and a plan with no agent left gets **one fresh
+agent** at its own path. The daemon itself claims nothing and resumes
+nothing: the agent claims the lead and resumes the plan, by its own acts,
+through the plan tool. Once a lead record names the plan it is a led plan,
+and the loop of §5 carries it like any other.
+
+```bash
+herdr-peers autopilot start --loop --adopt --dry-run   # which plans it would ask or launch for
+herdr-peers autopilot start --loop --adopt
+```
+
+- **Which plans may be acted on.** A pending plan is acted on only when
+  **all** of these hold, read again from its machine's report on the pass
+  that acts:
+  - its class is `open` — a blocked plan is left, as in §5.2;
+  - it `began` — a plan nobody started is not the daemon's to start (a
+    queued plan that has not begun is the queue's, §5.4);
+  - it is `approved` against its live contract and plan digest as they are
+    now — a plan edited or amended after its approval does not count;
+  - it is **not tracked by git** — a plan that arrived with a clone, a pull
+    or a checkout is never executed on the daemon's word, whatever its
+    journal says;
+  - its state changed in the last **24 hours** — or longer ago, up to the
+    14 days of §5.5, only when every agent of its checkout is at a usage
+    limit (the plan stopped because they did);
+  - it is the most recently changed plan of its checkout that passes the
+    rules above: **one plan per checkout at a time**. The others wait until
+    that one is led and finished, or stops qualifying.
+- **An idle agent is asked, not told.** When **exactly one** agent is in
+  the plan's checkout and it is `idle` or `done`, unchanged for the grace
+  period (5 minutes, `HERDR_PEERS_AUTOPILOT_GRACE`), with no dialog, login
+  or usage limit on its screen and no draft on its input line, it gets one
+  fixed prompt: *"Plan P in the repository at "R" is not finished and no
+  agent leads it. If you were executing it: claim its lead with
+  `herdr-peers lead claim --plan P`; if the plan holds a pending handoff
+  packet, accept it for your own pane through the plan tool's
+  handoff-accept step; then continue the plan through the plan tool's
+  resume flow to its end, respecting its gates and the authority already
+  recorded in the plan. Never weaken a gate to pass it. If you were not
+  executing it, say so in one line and do nothing."* The only values in it
+  are the plan id, checked against its pattern, and the repository's path,
+  quoted as JSON data and never read as words of the prompt. The agent
+  decides: the daemon does not know who was executing a plan with no lead
+  record, so it asks the one agent that could have been, and an agent that
+  says no is left alone.
+  - Asked **once per progress state**: the same plan is asked again only
+    after its state file changed. Each ask counts in the pane's cap of 3
+    prompts an hour (§5.3), and every guard of a loop prompt applies: not
+    the daemon's own pane, the brain, an excluded pane or one outside the
+    scope; not a pane that handed its work off or was launched by a handoff
+    in the last 24 hours (§7c); not with `--no-nudge`; never while the
+    handoff marks cannot be trusted.
+  - An agent that leads, succeeds or works as a lane on another open plan
+    is not asked.
+  - The agent may be on any enabled machine: it is prompted through Herdr
+    on the machine that reported the plan, and only a pane that machine
+    calls its own.
+  - **Two or more agents in the checkout: nobody is asked.** The daemon
+    cannot tell which one the plan belongs to; the plan stays on the map
+    and is recorded once (`plan_adopt_left`, `why=several_agents`). One
+    agent that is working is not asked either: it may be the one carrying
+    the plan.
+- **An orphan gets one fresh agent.** A plan is an orphan when its checkout
+  has had **no agent for 15 minutes** — two observations of the daemon at
+  least that far apart, with the plan's state unchanged between them; a
+  restarted daemon starts the count again — or when **every** agent of its
+  checkout is at a usage limit whose own banner says it resets more than 30
+  minutes away (the reading of §7b; a nearer reset is cheaper to wait for,
+  and the screen pass retries that pane). An agent whose account reads
+  `critical` on a fresh, verified reading (the conditions of §7c) with its
+  window resetting more than 30 minutes away, and that is not working,
+  counts like one at its limit: it is not asked, and it does not keep the
+  plan from being an orphan. An agent the daemon may not prompt — excluded,
+  out of scope — still counts as an agent in the checkout: nothing is
+  launched beside a pane you kept for yourself.
+  - **Only on the daemon's own machine.** An orphan on another machine is
+    on the map and recorded once (`plan_adopt_left`, `why=other_machine`);
+    nothing is launched there.
+  - **How.** An account with quota (`ak pick`, ask mode, the kind of the
+    agents at their limit in that checkout first, else Claude; the answer
+    and the line to type checked as in §6.1), leased for six hours with
+    `--purpose adopt`; a workspace of its own, labelled `adopt <plan id>`,
+    whose shell starts in the plan's repository — the canonical path of a
+    real directory on this machine, the working tree that holds the plan.
+    The new agent is started there with the kit's `--trust-cwd`: **that
+    folder is pre-trusted for the new account**, without the trust question
+    you would have been asked. What cannot launch at all (no such
+    directory) is refused before a launch is counted (`why=unlaunchable`).
+  - **The brief.** Once the agent is up and its pane shows its own empty
+    input line, the daemon reads the plan again. Only if it is still
+    pending, still passes every rule above, still has no lead record and
+    its checkout holds no other agent that could be asked, the new agent
+    gets one fixed prompt: *"Plan P in the repository at "R" is not
+    finished and no agent is left to carry it. Claim its lead with
+    `herdr-peers lead claim --plan P`; if the plan holds a pending handoff
+    packet, accept it for your own pane through the plan tool's
+    handoff-accept step; then resume the plan through the plan tool's
+    resume flow and carry it to its end, respecting its gates and the
+    authority already recorded in the plan. Never weaken a gate to pass it.
+    If the plan cannot go on without something only the developer can
+    provide, record the blocker in the plan state and stop."* The same two
+    values, the same way. If the plan changed meanwhile, nothing is sent
+    and the launch is given up (`why=plan_changed`).
+  - **No ticket.** A revive (§7b) takes a lead from a record and needs the
+    daemon's one-time ticket. A pending plan has no lead record to take
+    from: `lead claim` is the ordinary first claim, under the helper's own
+    rules, and the daemon writes nothing for it.
+- **The handoff packet is the plan tool's.** A plan may hold a packet its
+  last agent left for the next one (the plan tool's own handoff; not the
+  handoff file of §7c). Both prompts tell the agent to accept it through
+  the plan tool before resuming; a plan with no packet resumes from the
+  checkpoint in its state. The daemon never writes a packet, never reads
+  one, and puts nothing of one into a prompt, a record or an event.
+- **Caps.** One ask per plan per progress state. One launch per plan per 6
+  hours and two per plan in all; two launches an hour across the fleet,
+  counted together with revives (§7b) and handoff launches (§7c). Every
+  launch — also a failed one — is written to a private launch log
+  (`adopt-log.json`, `0600`: time, plan id, repository path) before it is
+  made, so a restart resets nothing. The logs are read fail-closed: an
+  adopt, revive or handoff launch log that exists but is a symlink, not
+  this user's regular file, readable by group or others, oversized or
+  malformed launches nothing (`adopt_failed`, `why=launch_log`, recorded
+  once per plan), and while the adopt log cannot be trusted a revive and a
+  handoff wait too.
+- **Giving up.** A failed launch (`why=launch`), a fresh agent that cannot
+  be prompted 3 minutes after its launch (`why=start_timeout`), a plan that
+  changed before the brief (`why=plan_changed`), a prompt Herdr could not
+  deliver (`why=prompt_failed`; a prompt is never sent twice), or a plan
+  that no lead record names 10 minutes after the brief
+  (`why=claim_timeout`): the lease is released and the workspace the daemon
+  created is closed — never another pane — with `adopt_failed` recorded and
+  one event sent to `--notify`. The daemon closes and keys no pane it did
+  not create.
+- **After.** When a lead record names the plan — by the asked agent or the
+  launched one — it is recorded `plan_adopted`, the plan is a led plan, and
+  it is never asked or launched for again while that record stands. The
+  launched agent's workspace and lease are then its own: the daemon does
+  not close them.
+- **Recorded.** `plan_adopt_asked` when the idle agent is asked,
+  `plan_adopt_launched` when a fresh agent is launched, `plan_adopted` when
+  a lead record names the plan, `adopt_failed` (with `why=`) when a launch
+  is given up, `plan_adopt_left` (with `why=`, once per plan and reason)
+  when a plan that passes the rules is left for you; the first four reach
+  `--notify` (`plan-event-v1`: `lead` is the pane asked or launched).
+
+**Fail-closed:** `--adopt` needs `--loop` and coding-agents-kit 1.3.0 or
+later (every orphan is launched through `ak pick`); without them the daemon
+refuses to start, naming what it needs — it never runs a daemon that could
+only ask and would spend each plan's caps on launches that cannot work.
+`start --resume` records the option, and a record written before it existed
+is read as the option being off. A dry run prompts nobody, launches nothing
+and records once per plan what it would do. With `--no-nudge` nobody is
+asked and nothing is launched.
+
+No ask, reply or notice can cause an adoption: the option comes only from
+your own `start`, and which plans are pending comes only from the files on
+each machine's disk.
+
 ## 8. Telling you (`--notify`)
 
 
 `--notify "<command>"` names a program the daemon runs when a watched plan
 becomes `plan_stalled`, `plan_blocked`, `plan_no_lead`, `plan_lead_moved` or `plan_completed`
 — once per plan and situation — and when a queued plan starts (`plan_queued_started`) or
-cannot start (`queue_blocked`, once per reason; §5.4), with one JSON object
+cannot start (`queue_blocked`, once per reason; §5.4), and for the events
+§7b, §7c and §7d name, with one JSON object
 ([`plan-event-v1`](schemas/plan-event-v1.json)) on its standard
 input: the event, the plan, the machine, the lead, the repository and the
 blocker's class. The command is split into arguments once and run without
@@ -898,6 +1125,21 @@ written. Above 2 MB the map drops plan details first and records
   ★ ● claude working 3m  wG:p16   protoyard @dev          Mac              Protoyard lead
   · ○ codex  done        wG:p20   protoyard @dev          Mac              Judge the prototypes
 ```
+
+### Pending plans on the map
+
+The map also carries each machine's pending plans (§5.5), with or without
+`--adopt`: a plan that is not finished and that no lead record names is
+listed with a mark that it has **no lead record**, its progress and current
+task, the time its state last changed, whether it is approved, began and
+tracked, and the agents of its checkout. On the daemon's machine it carries
+its detail like any open plan; the copies left on other machines carry none
+(identity, class, progress, counts, current task and addresses only).
+`herdr-peers fleet` prints them. In `fleet ui` a pending plan is **Active**
+while an agent of its checkout is working, **Attention** when it began, its
+state changed in the last 24 hours and nobody is working on it, and
+**Waiting** otherwise. A map written by an older daemon has no pending
+plans and is drawn as before; no led plan changes its view.
 
 ### The views: one facet model in every grouping
 
@@ -1014,10 +1256,13 @@ agent's own terminal and nothing more. It runs no text from a screen.
 ### With `--loop`, `--brain` and `--appoint`
 
 
-- Prompt an agent that is not the lead or a listed successor of an open plan.
+- Prompt an agent that is not the lead or a listed successor of an open plan
+  (with `--adopt` it asks the one idle agent of a pending plan's checkout,
+  §7d, and nobody else).
 - Launch an agent, write or edit a lead record, or send a protocol message
-  (with `--brain`, `--revive` or `--handoff` it launches the agents those
-  sections describe, and no other).
+  (with `--brain`, `--revive`, `--handoff` or `--adopt` it launches the
+  agents those sections describe, and no other; it writes no lead record
+  under any of them).
 - Prompt a blocked plan, or a plan whose state it cannot read.
 - Put anything a machine reported into a command line: the remote command
   is fixed, and an answer is used only after the whole of it validates.
@@ -1048,6 +1293,45 @@ vendor for each account in use on this machine about every five minutes**
 (`ak capacity`); without `--handoff` the daemon causes no such query. The
 new agent starts in the directory Herdr reports for the old pane, and that
 folder is trusted for the new account without the question being asked. Use `--exclude` for a pane you never want handed off.
+
+### With `--adopt`
+
+**A plan nobody was carrying is taken up again without you seeing it.**
+Without `--adopt` the daemon only shows pending plans. With it:
+
+- **An agent is asked about a plan it never claimed.** The one idle agent
+  of the plan's checkout is told that the plan is unfinished and asked to
+  claim and continue it if it was executing it. The daemon cannot know
+  whether it was; the agent decides. An agent that takes a plan that was
+  not its own carries it on under that plan's recorded authority.
+- **A fresh agent is started on your accounts, in your repository, with
+  nobody at the keyboard.** For a plan with no agent left, on the daemon's
+  own machine, one agent is launched in ask mode on the account `ak pick`
+  finds with room, in the plan's repository, and **that folder is trusted
+  for the new account without the question being asked**. Its requests are
+  then approved by this same autopilot. Two launches an hour across the
+  fleet together with revives and handoffs; two per plan in all.
+- **The plan's own files are the evidence.** That a plan began, is approved
+  and is not finished is read from files in the repository. A process that
+  can write a repository's untracked plan files can write a plan that
+  passes: the daemon then asks an agent, or starts one, to resume it. A
+  plan tracked by git is never acted on — so a plan cannot arrive with a
+  clone or a pull — the approval must match the plan as it is now, and the
+  plan tool checks the approval again when a task starts; a plan somebody
+  planted in your working tree by other means is not caught by the daemon.
+- **It cannot see you working by hand.** "No agent in the checkout" means
+  no agent pane Herdr lists there. If you are editing that repository in a
+  shell or an editor, the fresh agent starts beside you.
+- **A stopped plan may have been stopped on purpose.** A plan you paused
+  without recording a blocker looks like a plan nobody is carrying. Record
+  the blocker in the plan, or keep the daemon off it: `--exclude` a pane of
+  that checkout (an excluded pane is never asked and keeps a launch away),
+  `--scope`, or no `--adopt`.
+
+What remains is what you already rely on: the plan's gates and recorded
+authority, the agent's own rules and permission mode, the repository's
+rules, and review before a merge. Nothing is merged, tagged or released by
+an adoption.
 
 ## 13. Limits
 
@@ -1086,7 +1370,17 @@ folder is trusted for the new account without the question being asked. Use `--e
   command.
 
 - A plan is watched only after its lead claimed it; a plan led from another
-  machine than the one holding its files is reported but not prompted.
+  machine than the one holding its files is reported but not prompted. A
+  plan nobody claimed is pending (§5.5): shown, and taken up only with
+  `--adopt`.
+- A pending plan is found only in a repository the machine's report knows:
+  one an agent listed by Herdr works in now, or worked in during the last
+  30 days while a daemon was collecting reports. A plan unchanged for 14
+  days is not reported. An orphan is launched for only on the daemon's own
+  machine; a launch under way lives in the daemon's memory, so after a
+  daemon restart it is not finished — the agent stays in the workspace
+  named `adopt <plan id>`, for you to close or use — while the launch log
+  keeps every cap.
 - A machine without `python3`, or reachable only with a password, is not
   watched (recorded once as `machine_unsupported`, or simply unknown).
 - The plan's state file is a projection: it can lag the work by a moment,
@@ -1112,6 +1406,9 @@ folder is trusted for the new account without the question being asked. Use `--e
 | `start --loop --handoff` refuses to start | `ak` is missing or older than 1.3.0, or its `ak ps --json` does not answer with `sessions-v1` (`--handoff` is fail-closed) | upgrade coding-agents-kit to a release with `ak ps`, or start without `--handoff` |
 | An agent shows no account on the map | it was not started through `ak`, its machine's kit has no `ak ps`, or `ak` is not on the `PATH` of a non-interactive shell there | start agents with `ak <kind> @profile`; `herdr-peers plans` on that machine shows what its report read |
 | An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is still working (the handoff starts when its turn ends) or shows a dialog, a login or your draft; it is on another machine, excluded or out of scope; the kit did not verify the session's process or names another CLI than the agent in the pane; the pane had a handoff, or was launched by one, in the last 24 hours; the hourly launch cap (shared with revives) is reached; or the marks file cannot be trusted (`why=marks_untrusted`: then no local pane is nudged either — remove `handoff-marks.json`); a launch log was refused (`why=launch_log`: `handoff-log.json`, `handoff-marks.json` or `revive-log.json` in the state directory is not this user's private regular file, or is malformed — remove it) | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
+| `start --loop --adopt` refuses to start | `ak` is missing or older than 1.3.0, or `--loop` is not given (`--adopt` is fail-closed) | install or upgrade coding-agents-kit, or start without `--adopt` (pending plans are still shown) |
+| A pending plan is not on the map | a lead record names it (it is a led plan); it is completed or unreadable; its state has not changed for 14 days; its repository is not one the machine's report knows (no listed agent works there and none did in the last 30 days); it is reached through a symlink that leaves the repository; or the machine's report is older than the plan | `herdr-peers plans` on that machine shows what its report read |
+| A pending plan is not taken up | no `--adopt`; it is blocked, not begun, not approved (or edited or amended since), tracked by git, or unchanged for 24 hours with no agent at a limit; another plan of its checkout changed more recently; two or more agents are in its checkout, or its one agent is working, excluded, out of scope, on another plan, or shows a dialog, a login or your draft; it was already asked at this progress state; for a launch: it is on another machine, an agent was in the checkout in the last 15 minutes, a limit resets within 30 minutes, the plan had a launch in the last 6 hours or two in all, the hourly launch cap (shared with revives and handoffs) is reached, or a launch log was refused (`why=launch_log`) | `fleet ui` shows the plan and the agents of its checkout; `autopilot logs` shows `plan_adopt_left` and `adopt_failed` with `why=` |
 | The brain is retired at once | its account's profile defaults to a mode that skips approvals (auto, bypass, accept edits), or its agent did not come up within two minutes | `autopilot status` (its brain line) or `autopilot logs` names why (`why=permission_mode`, the excluded `@profile`, or `why=start_timeout`); change that profile's default, or exclude it with `--brain-kinds` |
 | A queued plan does not start | it waits for its `after` plan or another plan of its repository; or `queue_blocked` named why: not approved (or edited or amended since), no lead, its lead works elsewhere, on another machine, in a directory this machine cannot see, or on another plan, it already began, or it is a `launch` item; in a sequential queue the items after it wait too | fix what the reason names; the daemon reads the queue again on the next report |
 | `lead verify` exits 5 | a machine of the plan could not be reached | wait until it answers, or pass `--allow-unreached` to accept the risk (recorded) |
@@ -1134,6 +1431,8 @@ Every rule above is pinned by the suite (`bash tests/run.sh <scope>`):
 | `fleet ui`: hostile maps, cleaned text, read-only | `fleet_ui` |
 | Accounts and usage: the fixed `ak ps` call, a missing, old, slow or hostile answer, what the map and the remote copies carry, what the watcher draws | `autopilot` (`accounts.sh`), `fleet_ui` |
 | The handoff: the grant and its fail-closed start, the trigger and every reason not to, the wait for the turn's end, one pick that excludes the account, the two prompts word for word and once, the handoff file's checks, the caps shared with revive and the fail-closed launch logs across a restart, giving up and releasing, the cancellation told once, a lead that keeps its plan, the marks kept across a restart, the session's attribution, the refresh through `ak capacity`, the resume record with and without the option | `autopilot` (`handoff.sh`) |
+| Pending plans: what is and is not listed, the bounded scan, symlinks that leave the repository, the known-repositories file, what the map and the remote copies carry, the three views | `autopilot` (`pending.sh`), `fleet_ui` |
+| Adoption: the grant and its fail-closed start, every rule a plan must pass (approved as it is now, began, untracked, not blocked, recent, first of its checkout), the one idle agent and every reason to ask nobody, the two prompts word for word and once, the orphan evidence, one pick and one launch, the caps shared with revive and handoff across a restart, giving up and releasing, the resume record with and without the option | `autopilot` (`pending.sh`) |
 | No secret, prompt or screen text in any record | `security`, `autopilot` |
 
 ## 16. Environment reference
