@@ -16,8 +16,8 @@ changes bumped the minor version).
   list (`plans-v1`, additive): the plans of the repositories the machine
   knows whose state is open or blocked, changed in the last 14 days, that
   no lead record names — each with its progress, current task, the time its
-  state last changed, whether it is `approved` against its live contract
-  and plan digest, whether it `began`, whether git `tracked` it, the panes
+  state last changed, whether it is `approved` (by its live contract
+  id and, while it has not begun, by its plan digest), whether it `began`, whether git `tracked` it, the panes
   working in its checkout and its detail. The scan only reads and is
   bounded (256 entries per repository, 64 pending plans per report, the
   most recently changed first); nothing reached through a symlink that
@@ -39,6 +39,31 @@ changes bumped the minor version).
   hours and nobody works on it, Waiting otherwise. A map without pending
   plans renders exactly as before, the header's plan counts and every led
   plan's view are unchanged, and the watcher's budget holds.
+- **`autopilot start --loop --adopt`: the idle agent of a pending plan is
+  asked to claim it.** Only with the option (your starting the daemon with
+  it is the grant; refused without `--loop`; `start --resume` records it
+  and a record that predates it reads as off). Of each checkout, the most
+  recently changed pending plan that is open, began, is approved, is not
+  tracked by git and changed in the last 24 hours is acted on. Approved
+  means: its last approval-or-amendment event is an approval citing its
+  live contract id. A plan that has not begun must also match the digest of
+  its markdown; a begun plan is bound to the contract alone, because its
+  own execution rewrites that markdown — so prose edited after the approval
+  is not caught by the daemon, and the plan tool's gates still apply. When exactly one agent is
+  in its checkout — idle past the grace period, with no dialog, login,
+  usage limit or draft, in scope, not excluded, not a member of another
+  open plan — it gets one fixed prompt: if you were executing this plan,
+  claim its lead, accept a pending handoff packet through the plan tool,
+  and continue it through the plan tool's resume flow; if not, say so and
+  do nothing. The only values in it are the validated plan id and the
+  JSON-quoted repository path. Asked once per progress state, within the
+  pane's cap of three prompts an hour, on a report at most two minutes
+  old. With two or more agents in the checkout nobody is asked
+  (`plan_adopt_left`, once). Events `plan_adopt_asked` and `plan_adopted`
+  (`plan-event-v1`, additive) reach `--notify`. The daemon writes no plan
+  file and no lead record. A dry run and `--no-nudge` ask nobody.
+  **Fail-closed:** `--adopt` needs coding-agents-kit 1.3.0 or later, or the
+  daemon refuses to start (the kit launches the agent of an orphan plan).
 - **Accounts and usage on the map.** When a machine has coding-agents-kit
   and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
   it once — one fixed command, no input, 10 seconds, at most 256 KiB, the

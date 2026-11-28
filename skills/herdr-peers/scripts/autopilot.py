@@ -155,6 +155,21 @@ HANDOFF_PANE_RE = re.compile(r'[A-Za-z0-9]{1,32}:[A-Za-z0-9]{1,32}')
 HANDOFF_PLAN_RE = re.compile(r'(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*')
 HANDOFF_STAMP_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 APPOINT_GRANTS = ('lanes', 'lanes:any-kind')
+# Adopt (--adopt): a pending plan nobody is carrying is taken up again (autopilot.md §7d).
+ADOPT_ASK_TEXT = (
+    "Plan %s in the repository at %s is not finished and no agent leads it. If you were executing it: "
+    "claim its lead with `herdr-peers lead claim --plan %s`; if the plan holds a pending handoff packet, "
+    "accept it for your own pane through the plan tool's handoff-accept step; then continue the plan "
+    "through the plan tool's resume flow to its end, respecting its gates and the authority already "
+    "recorded in the plan. Never weaken a gate to pass it. If you were not executing it, say so in one "
+    "line and do nothing.")
+ADOPT_RECENT = 24 * 3600   # a pending plan is acted on when its state changed this recently
+ADOPT_WINDOW = 14 * 86400  # or, with every agent of its checkout at a usage limit, within this window
+ADOPT_MIN_RESET = 1800     # a usage limit counts only when its reset is further away
+ADOPT_REPORT_AGE = 120     # seconds: a pending plan is acted on only on a report this recent
+ADOPT_MEMORY = 1024        # plans the daemon remembers having asked about
+ADOPT_PLAN_RE = re.compile(r'(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9._-]*')
+
 APPOINT_GRACE = 900        # seconds the evidence must hold, with the plan frozen, before an appointment
 MAX_APPOINTMENTS = 2       # appointments one daemon prompts per plan; then only the human is told
 
@@ -727,7 +742,7 @@ class Autopilot(object):
     def __init__(self, io, dry_run=False, nudge=True, catch_up=False, exclude=(),
                  clock=time.time, sleep=time.sleep, confirm=CONFIRM_DELAY, loop=False,
                  grace=LEAD_GRACE, appoint=False, appoint_grace=APPOINT_GRACE, brain=None, revive=False,
-                 handoff=False):
+                 handoff=False, adopt=False):
         self.io, self.dry_run, self.nudge, self.catch_up = io, dry_run, nudge, catch_up
         self.exclude = set(exclude)
         self.clock, self.sleep, self.confirm = clock, sleep, confirm
@@ -740,6 +755,7 @@ class Autopilot(object):
         self.appoint, self.appoint_grace = appoint, appoint_grace  # human flag --appoint
         self.revive = bool(revive)   # human flag --revive: the standing grant for revives
         self.handoff = bool(handoff)  # human flag --handoff: the standing grant for handoffs (§7c)
+        self.adopt = bool(adopt)      # human flag --adopt: the standing grant to take up pending plans (§7d)
         self.quiet = set()     # panes never nudged in prose (the brain, a pane in or past a handoff)
         self.hush_local = False  # the handoff marks cannot be trusted: no local pane is nudged or loop-prompted
         self.plans = PlanLoop(self) if loop else None
@@ -1018,6 +1034,10 @@ class PlanLoop(object):
         self.handoff_cancels = {}   # old pane asked and then given up -> when: told once to carry on
         self.handoff_told = set()   # (address, what) recorded once: a dry run, an unreadable launch log
         self.refreshed = {}         # (kind, profile) -> when the kit was last asked to refresh its reading
+        self.adopt_asked = {}       # (machine, repo, plan) -> {'progress', 'pane'}: asked once per progress state
+        self.adopt_told = set()     # ((machine, repo, plan), why) recorded once: a plan left for the human
+        self.adopt_skip = {}        # (machine, repo, plan) -> (pane, its state sequence) a screen ruled out
+        self.adopt_limits = {}      # address -> (when, seconds to reset) of a usage limit read for an adoption
         self.refresh_jobs = []      # the refreshes running now (threads)
         if getattr(ap, 'handoff', False):
             # What an earlier daemon handed off or launched stays so across a restart
@@ -1133,6 +1153,11 @@ class PlanLoop(object):
                     self.consider_queue(machine, queue, by_pane, now, prompted, seen)
                 except Exception as exc:  # one queue never stops the pass
                     self.io.warn('%s:queue' % machine, exc)
+            if self.ap.adopt:   # only on the human's own `start --adopt`: without it nothing is asked
+                try:
+                    self.adopt_pass(machine, info, rows, by_pane, now, prompted)
+                except Exception as exc:  # never stops the plan pass
+                    self.io.warn('%s:adopt' % machine, exc)
         self.publish(listed, now)
         flush = getattr(self.io, 'flush_events', None)
         if flush is not None:
@@ -1982,6 +2007,177 @@ class PlanLoop(object):
         self.ap.record(addr, h.get('kind'), Decision('leave', 'handoff_failed', why), 'left',
                        plan=h.get('plan'))
         self.handoff_event('handoff_failed', addr, h.get('plan'), h.get('repo_root'))
+
+    # -- adopt (--adopt): a pending plan nobody is carrying is taken up again ------------
+    def adopt_key(self, machine, plan):
+        return (machine, plan['repo_root'], plan['plan'])
+
+    def adopt_members(self, plan, rows, by_pane):
+        """The agents in the plan's checkout now: the panes its machine's report
+        placed in that working tree and Herdr still lists, plus any agent outside
+        the scope whose directory is inside it (it is never prompted, and it still
+        counts: nothing is asked or launched beside a pane the human kept)."""
+        repo = plan['repo_root'].rstrip('/') or '/'
+        out = [pane for pane in plan.get('panes') or [] if pane in by_pane]
+        for row in rows:
+            cwd = row.get('cwd')
+            if row['pane'] not in out and not row.get('in_scope', True) and isinstance(cwd, str) \
+                    and (cwd == repo or cwd.startswith(repo.rstrip('/') + '/')):
+                out.append(row['pane'])
+        return out
+
+    def adopt_limited(self, machine, pane, by_pane, agents, lag, now):
+        """True when the agent in `pane` is at a usage limit whose own banner says it
+        resets more than ADOPT_MIN_RESET away (read at most every five minutes), or —
+        not working — runs on an account whose fresh, verified reading is `critical`
+        with its window resetting that far away. A pane the daemon may not read
+        (excluded, out of scope, its own) is never called limited."""
+        row = by_pane.get(pane)
+        addr = '%s:%s' % (machine, pane)
+        pmemo = self.ap.panes.get(addr)
+        if row is None or pmemo is None or row.get('you') or addr in self.ap.exclude \
+                or not row.get('in_scope', True):
+            return False
+        if pmemo.limit_at:
+            seen = self.adopt_limits.get(addr)
+            if seen is None or now - seen[0] >= 300:
+                seen = self.adopt_limits[addr] = (
+                    now, limit_reset_seconds(self.io.read(machine, pane) or '', now))
+            return seen[1] is not None and seen[1] > ADOPT_MIN_RESET
+        self.adopt_limits.pop(addr, None)
+        if row.get('state') == 'working':
+            return False
+        account = (agents.get(pane) or {}).get('account')
+        import fleet_report
+        if not isinstance(account, dict) or not fleet_report.valid_account(account) \
+                or account['pid_verified'] is not True or not row.get('agent') \
+                or account['cli'] != row.get('agent') or account['verdict'] != 'critical' \
+                or account['age_s'] + lag > HANDOFF_MAX_AGE:
+            return False
+        resets = parse_iso(account['resets_at']) if isinstance(account['resets_at'], str) \
+            and HANDOFF_STAMP_RE.fullmatch(account['resets_at']) else None
+        return resets is not None and resets - now > ADOPT_MIN_RESET
+
+    def adopt_refusal(self, plan, members, limited, now):
+        """Why a pending plan may not be acted on, or None: it must be open, begun,
+        approved against its contract and plan digest as they are now, not tracked
+        by git, and changed in the last 24 hours — or longer ago, within the 14
+        days, only when every agent of its checkout is at a usage limit."""
+        if plan.get('class') != 'open':
+            return 'blocked'
+        if plan.get('began') is not True:
+            return 'not_begun'
+        if plan.get('approved') is not True:
+            return 'not_approved'
+        if plan.get('tracked') is not False:
+            return 'tracked'
+        changed = parse_iso(plan.get('state_updated_at'))
+        if changed is None or now - changed > ADOPT_WINDOW:
+            return 'stale'
+        if now - changed > ADOPT_RECENT and not (members and len(limited) == len(members)):
+            return 'stale'
+        return None
+
+    def adopt_pass(self, machine, info, rows, by_pane, now, prompted):
+        """The pending plans of one machine (autopilot.md §7d): of each checkout, the
+        most recently changed plan that may be acted on. Its one idle agent is asked
+        once per progress state to claim and continue it; with two or more agents
+        nobody is asked. The daemon writes no plan file and no lead record: the
+        agent claims and resumes by its own acts."""
+        report = info['report']
+        self.adopt_claimed(machine, report)
+        if not self.ap.nudge or info.get('state') != 'ok':
+            return   # --no-nudge; or a machine that did not answer this time is not acted on
+        agents = dict((a['pane'], a) for a in report.get('agents') or [])
+        lag = int(max(0.0, now - (info.get('report_at') or now)))
+        by_repo = {}
+        for plan in report.get('pending') or []:
+            if isinstance(plan.get('plan'), str) and ADOPT_PLAN_RE.fullmatch(plan['plan']) \
+                    and isinstance(plan.get('repo_root'), str) and plan['repo_root'].startswith('/'):
+                by_repo.setdefault(plan['repo_root'], []).append(plan)
+        for repo in sorted(by_repo):
+            members = self.adopt_members(by_repo[repo][0], rows, by_pane)
+            limited = [p for p in members if self.adopt_limited(machine, p, by_pane, agents, lag, now)]
+            ok = [p for p in by_repo[repo] if self.adopt_refusal(p, members, limited, now) is None]
+            if not ok:
+                continue
+            # One plan per checkout at a time: the most recently changed.
+            plan = max(ok, key=lambda p: (p['state_updated_at'], p['plan']))
+            self.adopt_consider(machine, info, plan, members, limited, by_pane, now, prompted)
+
+    def adopt_consider(self, machine, info, plan, members, limited, by_pane, now, prompted):
+        key = self.adopt_key(machine, plan)
+        if len(members) == 1 and not limited:
+            self.adopt_ask(machine, info, plan, key, members[0], by_pane, now, prompted)
+        elif len(members) >= 2 and len(limited) < len(members):
+            # The daemon cannot tell whose plan it is: nobody is asked.
+            self.adopt_left(machine, plan, key, 'several_agents')
+
+    def adopt_ask(self, machine, info, plan, key, pane, by_pane, now, prompted):
+        row = by_pane.get(pane)
+        addr = '%s:%s' % (machine, pane)
+        pmemo = self.ap.panes.get(addr)
+        if row is None or pmemo is None or row.get('state') not in ('idle', 'done'):
+            self.adopt_skip.pop(key, None)
+            return   # working: it may be the one carrying the plan
+        asked = self.adopt_asked.get(key)
+        if asked is not None and asked['progress'] == plan['progress']:
+            return   # once per progress state
+        if pmemo.since is None or now - pmemo.since < self.ap.grace:
+            return   # idle is not stopped
+        if addr in self.ap.quiet or (self.ap.hush_local and machine == 'local') \
+                or addr in self.handoff_busy() or pmemo.limit_at \
+                or self.leads_elsewhere(machine, pane, None):
+            return   # the brain, a pane in or past a handoff, one at its limit, a member of another plan
+        pmemo.nudges = [t for t in pmemo.nudges if now - t < NUDGE_WINDOW]
+        if len(pmemo.nudges) >= MAX_NUDGES:
+            return   # the pane's hourly cap, shared with every loop prompt
+        if self.adopt_skip.get(key) == (pane, row.get('seq')):
+            return   # its screen ruled a prompt out and has not moved since
+        if now - (info.get('report_at') or 0.0) > ADOPT_REPORT_AGE:
+            info['at'] = 0.0   # judged on a report of the last two minutes: ask for one, act next pass
+            return
+        text = ADOPT_ASK_TEXT % (plan['plan'], json.dumps(plan['repo_root']), plan['plan'])
+        if not self.prompt_lead(machine, {'plan': plan['plan']}, pane, addr, by_pane, now, prompted,
+                                text, 'plan_adopt_asked'):
+            self.adopt_skip[key] = (pane, row.get('seq'))
+            return
+        self.adopt_skip.pop(key, None)
+        if len(self.adopt_asked) >= ADOPT_MEMORY:
+            self.adopt_asked.pop(next(iter(self.adopt_asked)))
+        self.adopt_asked[key] = {'progress': plan['progress'], 'pane': pane}
+        self.adopt_event('plan_adopt_asked', machine, plan['plan'], 'local:%s' % pane, plan['repo_root'])
+
+    def adopt_left(self, machine, plan, key, why):
+        """A plan that passes the rules and is left for the human: recorded once per reason."""
+        if (key, why) in self.adopt_told:
+            return
+        if len(self.adopt_told) >= ADOPT_MEMORY:
+            self.adopt_told.clear()
+        self.adopt_told.add((key, why))
+        self.ap.record('%s:-' % machine, None, Decision('leave', 'plan_adopt_left', why), 'left',
+                       plan=plan['plan'])
+
+    def adopt_claimed(self, machine, report):
+        """A plan this daemon asked about that a lead record now names is a led plan:
+        recorded and told once, and the loop carries it like any other."""
+        for key in [k for k in self.adopt_asked if k[0] == machine]:
+            for led in report.get('plans') or []:
+                if led['plan'].rsplit('/', 1)[-1] != key[2] or led.get('class') == 'unreadable':
+                    continue
+                where = led.get('plan_dir')
+                root = led.get('repo_root')
+                if (isinstance(where, str) and where.startswith(key[1].rstrip('/') + '/')) or root == key[1]:
+                    del self.adopt_asked[key]
+                    lead = led.get('lead')
+                    self.ap.record('%s:%s' % (machine, local_pane(lead) or '-'), None,
+                                   Decision('leave', 'plan_adopted', 'claimed'), 'left', plan=led['plan'])
+                    self.adopt_event('plan_adopted', machine, led['plan'], lead, key[1])
+                    break
+
+    def adopt_event(self, event, machine, plan, lead, repo_root):
+        self.io.event({'schema': EVENT_SCHEMA, 'event': event, 'plan': plan, 'machine': machine,
+                       'lead': lead, 'repo_root': repo_root, 'blocker_class': None}, self.ap.dry_run)
 
     def appoint(self, memo, machine, plan, by_pane, prompted):
         """Lead and every successor gone, the plan granted and `--appoint` on:

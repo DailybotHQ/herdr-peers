@@ -862,7 +862,7 @@
                     "boolean",
                     "null"
                   ],
-                  "description": "Approved against its live contract and plan digest as they are now; null without a readable journal."
+                  "description": "Approved against its live contract id (and, while it has not begun, its plan digest as it is now); null without a readable journal."
                 },
                 "began": {
                   "type": "boolean"

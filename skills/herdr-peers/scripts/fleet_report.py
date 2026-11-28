@@ -1331,13 +1331,20 @@ def journal_facts(plan_dir):
     return last, started
 
 
-def plan_approved(plan_dir):
+def plan_approved(plan_dir, began=False):
     """True when the plan's last approval-or-amendment journal event is an
     approval citing the plan's live contract id and the digest of its
     markdown as they are now (an edit or amendment after the approval voids
     it); False when it is not; None when there is no readable journal (a v5
     plan, say). A process that can write the plan's files can still forge a
-    matching approval: the plan tool's own start gate checks it again."""
+    matching approval: the plan tool's own start gate checks it again.
+
+    For a plan that `began`, the digest is not asked for: executing a plan
+    rewrites the very markdown that was digested (its progress header, its
+    task list, its completion logs), so no begun plan could match. Its
+    approval is then bound to the live contract id alone — what the plan
+    tool's own start gate checks at every task start. An amendment after
+    the approval, or a changed contract, still voids it."""
     facts = journal_facts(plan_dir)
     if facts is None:
         return None
@@ -1345,8 +1352,9 @@ def plan_approved(plan_dir):
     if not last or last.get('type') != 'approval':
         return False
     cid = live_contract_id(plan_dir)
-    return bool(cid) and last.get('contract_id') == cid \
-        and last.get('plan_digest') == plan_markdown_digest(plan_dir)
+    if not cid or last.get('contract_id') != cid:
+        return False
+    return bool(began) or last.get('plan_digest') == plan_markdown_digest(plan_dir)
 
 
 def plan_started(plan_dir, state):
@@ -1665,12 +1673,15 @@ def pending_in(base, led, panes_by_top, git, now):
             tracked = tracked_plans(base)   # asked once per repository, and only when a plan is pending
         plan_dir = os.path.dirname(path)
         done, total, current = task_progress(state)
+        began = plan_started(plan_dir, state)
         found.append({
             'plan': name, 'repo_root': base, 'plan_dir': plan_dir, 'class': cls,
             'blocker_class': block_class, 'progress': progress,
             'state_updated_at': stamp_of(changed), 'tasks_done': done, 'tasks_total': total,
-            'current_task': current, 'approved': plan_approved(plan_dir),
-            'began': plan_started(plan_dir, state),
+            # A begun plan: approved by its live contract id (its markdown is rewritten as it
+            # executes); one that has not begun: by contract id and markdown digest.
+            'current_task': current, 'approved': plan_approved(plan_dir, began),
+            'began': began,
             'tracked': True if tracked is None else name in tracked,
             'panes': sorted(panes_by_top.get(base, []))[:MAX_LIST],
             'detail': plan_detail(state, plan_dir),

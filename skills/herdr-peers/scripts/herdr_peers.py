@@ -4581,7 +4581,7 @@ RESUME_OPTION_TYPES = {
     'brain_model': list}
 # Options added after 2.3.0: a record written before them has no such key and is read
 # as the option being off. Any other key, or a wrong type, is still refused.
-RESUME_OPTIONAL_TYPES = {'handoff': bool}
+RESUME_OPTIONAL_TYPES = {'handoff': bool, 'adopt': bool}
 RESUME_ENV_RE = re.compile(r'HERDR_PEERS_[A-Z0-9_]{1,48}')
 RESUME_ENV_SKIP = ('HERDR_PEERS_DEPTH',)  # a delegate's mark: never recorded, never restored
 RESUME_LOCK_WAIT = 45.0  # `start` and `stop` wait this long for a resume under way to finish
@@ -4805,6 +4805,8 @@ def autopilot_option_argv(opts):
         argv.append('--revive')
     if opts.get('handoff'):
         argv.append('--handoff')
+    if opts.get('adopt'):
+        argv.append('--adopt')
     if opts.get('brain'):
         argv.append('--brain')
         if opts.get('brain_kinds'):
@@ -5076,7 +5078,7 @@ def autopilot_start(args, store, opts):
 
 
 RESUME_TAKES_NONE = ('once', 'dry_run', 'passes', 'interval', 'exclude', 'no_nudge', 'catch_up',
-                     'scope', 'appoint', 'revive', 'handoff', 'loop', 'notify', 'brain', 'brain_kinds',
+                     'scope', 'appoint', 'revive', 'handoff', 'adopt', 'loop', 'notify', 'brain', 'brain_kinds',
                      'brain_model', 'notify_env', 'resume', 'detached')
 
 
@@ -5276,6 +5278,8 @@ def cmd_autopilot(args):
         raise Stop(EXIT_USAGE, '--revive needs --loop: it acts on the plans the loop watches')
     if args.handoff and not args.loop:
         raise Stop(EXIT_USAGE, '--handoff needs --loop: it acts on the usage the loop\'s reports carry')
+    if args.adopt and not args.loop:
+        raise Stop(EXIT_USAGE, '--adopt needs --loop: it acts on the pending plans the loop\'s reports carry')
     if interval < autopilot.MIN_INTERVAL and passes is None:
         raise Stop(EXIT_USAGE, '--interval is at least %d seconds' % autopilot.MIN_INTERVAL)
     exclude = set()
@@ -5331,7 +5335,11 @@ def cmd_autopilot(args):
         # `ak ps --json` — without a valid answer the daemon refuses to start.
         require_agentkit('--handoff')
         require_sessions('--handoff')
-    if not (args.revive or args.handoff or args.brain) and not args.detached and not shutil.which('ak'):
+    if args.adopt:
+        # Fail-closed like --revive: an orphan plan gets its agent through `ak pick`, and a
+        # daemon without it would only spend each plan's caps on launches that cannot work.
+        require_agentkit('--adopt')
+    if not (args.revive or args.handoff or args.adopt or args.brain) and not args.detached and not shutil.which('ak'):
         # Optional, so only a hint, once (the detached daemon does not repeat it).
         warn('autopilot: coding-agents-kit (`ak`) is not installed. Autopilot works without '
              'it; with it the daemon can launch agents on the account with the most quota '
@@ -5348,7 +5356,7 @@ def cmd_autopilot(args):
             'exclude': sorted(exclude), 'scope': args.scope or None,
             'loop': bool(args.loop), 'notify': args.notify, 'notify_env': keep,
             'appoint': bool(args.appoint), 'revive': bool(args.revive),
-            'handoff': bool(args.handoff),
+            'handoff': bool(args.handoff), 'adopt': bool(args.adopt),
             'brain': bool(args.brain), 'brain_kinds': brain_kinds, 'brain_model': brain_models_raw}
     if verb == 'start':
         if getattr(args, 'resumed', False):  # under the resume's own lock; its record stays
@@ -5416,7 +5424,7 @@ def cmd_autopilot(args):
                                catch_up=args.catch_up, exclude=exclude, confirm=confirm,
                                loop=args.loop, grace=grace, appoint=args.appoint,
                                appoint_grace=appoint_grace, brain=brain_opts, revive=args.revive,
-                               handoff=args.handoff)
+                               handoff=args.handoff, adopt=args.adopt)
     previous = signal.signal(signal.SIGTERM, halt)
     try:
         if passes is None:
@@ -5710,6 +5718,13 @@ def build_parser():
                     'than 30 minutes away), launch one fresh agent on another account (ak, ask mode), '
                     'ask the old one once to write a handoff file and stop, and tell the new one to '
                     'carry on from it. Your starting the daemon with it is the grant; capped')
+    ap.add_argument('--adopt', action='store_true',
+                    help='with --loop: take up the pending plans nobody is carrying — plans that are not '
+                    'finished and that no lead record names. The one idle agent of such a plan\'s checkout '
+                    'is asked once to claim its lead and continue it (the plan must have begun, be approved '
+                    'as it is now, not be tracked by git, not be blocked, and have changed in the last 24 '
+                    'hours). Your starting the daemon with it is the grant; without it pending plans are '
+                    'only shown')
     ap.add_argument('--loop', action='store_true',
                     help='also keep every open plan running: ask the idle lead of a plan that '
                     'is not finished to continue it, on every enabled machine')

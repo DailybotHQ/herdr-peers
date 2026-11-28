@@ -709,7 +709,7 @@
               "boolean",
               "null"
             ],
-            "description": "True when the last approval-or-amendment event of the plan's journal is an approval citing its live contract id and the digest of its markdown as they are now; null without a readable journal."
+            "description": "True when the last approval-or-amendment event of the plan's journal is an approval citing its live contract id — and, while the plan has not begun, the digest of its markdown as it is now (a plan that began rewrites that markdown as it executes, so its approval is bound to the contract id alone, as the plan tool's own start gate binds it); null without a readable journal."
           },
           "began": {
             "type": "boolean",
