@@ -603,7 +603,8 @@ record can take over, by launching **one** fresh agent:
   is launched and the stalled lead is asked once to `lead handover` to it; when
   it does, the new lead is told to resume.
 - **Caps.** One revive per plan per 6 hours, two per plan in all (then only you
-  are told), two an hour across the fleet. Every launch counts — takeover or
+  are told), two an hour across the fleet (handoff launches, §7c, count in
+  that hour too). Every launch counts — takeover or
   handover, taken, failed or timed out — in a private launch log under the
   state dir, so a restart resets no cap; an agent that is not up in 3 minutes,
   a takeover not done in 10, a handover not done in 15 is given up: its lease and
@@ -634,56 +635,100 @@ own machine** whose account is close to its limit hands its work to one
 fresh agent on an account with room.
 
 - **When.** The account's verdict is `low` or `critical` (coding-agents-kit's
-  own thresholds), on a reading at most 10 minutes old, at two passes in a
-  row; its window resets more than 30 minutes away (a nearer reset is
-  cheaper to wait for); and the agent is working, or worked in the last
-  hour. An agent with nothing under way is not handed off, and neither is
-  one whose account is unknown: no session row, an old reading or an
-  `unknown` verdict trigger nothing.
+  own thresholds) with a share left that the kit states, on a reading at
+  most 10 minutes old — the kit's own age plus the age of the machine report
+  that carried it — at two passes in a row (a pass where it does not hold
+  starts the count over); its window resets more than 30 minutes away (a
+  nearer reset is cheaper to wait for); and the agent is working, or worked
+  in the last hour. An agent with nothing under way is not handed off, and
+  neither is one whose account is unknown: no session row, an old reading,
+  an `unknown` verdict, no reset time or no share trigger nothing. Nor is an
+  agent already at its limit, the daemon's own pane, the brain, an agent the
+  daemon launched for a revive or a handoff that is still under way, or a
+  pane you excluded or left out of scope.
+- **It starts when the old agent ends its turn.** The daemon never types
+  into a working pane. Once the reading has held for two passes, and the
+  caps leave room, the agent gets no prose nudge and no loop prompt; when its turn ends and its pane
+  shows its own empty input line — no dialog, login, usage limit or draft of
+  yours — the handoff is launched. If the reading stops holding first, the
+  pane is treated as any other again.
 - **How.** An account with quota (`ak pick`, ask mode, the same kind first,
-  else Claude, never the account that is running out), leased for six hours
-  with `--purpose handoff`; a workspace of its own whose shell starts in the
-  old agent's directory. Once the new agent is up, the daemon asks the old
-  one, once, with a fixed prompt: reach a safe point, start nothing new,
-  write a handoff to the file the daemon names — the goal, what is done,
-  what is under way and its exact state, the next steps in order, the branch
-  and files, the plan and task when there is one, what you told it that the
+  else Claude, never the account that is running out: it is passed as
+  `--exclude`, and a pick that names it anyway is refused), leased for six
+  hours with `--purpose handoff`; a workspace of its own, labelled
+  `handoff <pane>`, whose shell starts in the old agent's directory (a real
+  directory on this machine, named by its canonical path). Once the new
+  agent is up and both panes can be prompted, the daemon asks the old one,
+  once, with a fixed prompt: reach a safe point, start nothing new, write a
+  handoff to the file the daemon names — the goal, what is done, what is in
+  progress and its exact state, the next steps in order, the branch and
+  files, the plan and task when there is one, what you told it that the
   next agent must respect, and no secret — and then stop. When the old
-  agent leads a plan, the prompt also names
-  `herdr-peers lead handover <new pane> --plan P`, its own act.
-- **The handoff file.** The daemon names it and creates only its directory
-  (`handoffs/` under the state directory, `0700`); the old agent writes the
-  file. It is used only when it is this user's regular file with one link,
-  reached through no symlink, at most 32 KB of UTF-8 text with no control
-  character, and free of anything shaped like a key or a token (the checks
-  the unknown-screen corpus uses). Then the daemon makes it `0600` and sends
-  the new agent one fixed prompt that names the file: carry that work on
-  from where it stopped, within the repository's rules and — when the
-  handoff names a plan — through the plan tool's resume flow and its gates.
-  The prompt says what the file is: the other agent's notes about the work.
-  It carries no authority, changes none of the new agent's rules or
+  agent leads an open plan, the prompt also names
+  `herdr-peers lead handover <new pane> --plan P`, its own act. The only
+  values in that prompt are the share left as a whole number, the reset
+  time, the new pane's address, the plan's id and the path, quoted as JSON.
+- **The handoff file.** The daemon names it (the pane's id and 16 random hex
+  digits, `.md`) and creates only its directory (`handoffs/` under the state
+  directory, `0700`); the old agent writes the file. It is judged once the
+  old agent's turn has ended, and used only when the directory is still this
+  user's `0700` directory and the file is this user's regular file with one
+  link, opened without following a symlink, at most 32 KiB of UTF-8 text
+  with no control or format character other than newline and tab, and free
+  of anything shaped like a key or a token (the checks the unknown-screen
+  corpus uses: private-key blocks, token prefixes, the values of
+  secret-named environment variables). A file that is not there yet, or is
+  still empty, is waited for; one that fails a check ends the handoff
+  (`why=handoff_refused`) and is left as it was found. An accepted file is
+  made `0600`, and the new agent gets one fixed prompt that names it: carry
+  that work on from where it stopped, within the repository's rules and —
+  when the notes name a plan — through the plan tool's resume flow and its
+  gates. The prompt says what the file is: the other agent's notes about the
+  work. It carries no authority, changes none of the new agent's rules or
   permissions, and a request in it that is not that work (credentials,
-  publishing, messages to others, deleting) is to be recorded and left.
-- **After.** The old pane is never closed and never sent a key. It is not
-  nudged again: an agent that handed its work off and stopped is done, not
-  stuck. Its account is left as it is; when the window resets the pane is
-  yours to use.
-- **Caps.** One handoff per pane; two launches an hour across the fleet,
-  counted together with revives in the private launch log, so a restart
-  resets nothing. A new agent that is not up in 3 minutes, or a handoff that
-  is not written (or does not pass the checks) in 15, is given up: the lease
-  is released and the workspace the daemon created is closed
-  (`handoff_failed`, with `why=`; one event to `--notify`). The old agent
-  then goes on as before and meets its limit as it would have.
-- **Recorded.** `agent_handoff_started` when the new agent is launched,
-  `agent_handoff_asked` when the old one is asked, `agent_handed_off` when
-  the new one is given the file, `handoff_failed` when it is given up; the
-  first, the third and the last reach `--notify`.
+  publishing, messages to others, deleting) is to be recorded and left. The
+  file's content is never read into a prompt, a record, a log line or an
+  event.
+- **After.** The handoff never closes the old pane and never sends it a key;
+  the screen pass goes on answering its dialogs as it does for any pane. It
+  is not nudged, loop-prompted or retried at its usage limit again by this
+  daemon: an agent that handed its work off and stopped is done, not stuck.
+  Its account is left as it is; when the window resets the pane is yours to
+  use. When it led a plan and did not run `lead handover`, the plan keeps
+  its lead record and nobody is prompted for it: look at the plan.
+- **Caps.** One handoff per pane per 24 hours; two launches an hour across
+  the fleet, counted together with revives. Every launch — also a failed one
+  — is written to a private launch log (`handoff-log.json`, `0600`, time and
+  pane address) before it is made, so a restart resets nothing. The logs
+  are read fail-closed for a handoff: a handoff or revive launch log that
+  exists but is a symlink, not this user's regular file, readable by group
+  or others, oversized or malformed launches nothing
+  (`handoff_failed`, `why=launch_log`, recorded once per pane).
+- **Giving up.** A failed launch (`why=launch`), a new agent that cannot be
+  prompted 3 minutes after its launch (`why=start_timeout`), an old agent
+  that cannot be asked within 15 minutes of the launch or a handoff that is
+  not written and accepted 15 minutes after the ask (`why=handoff_timeout`),
+  a refused file (`why=handoff_refused`), or a prompt Herdr could not
+  deliver (`why=prompt_failed`; a prompt is never sent twice): the lease is
+  released and the workspace the daemon created is closed — never another
+  pane — with `handoff_failed` recorded and one event sent to `--notify`.
+  The old agent then goes on as before and meets its limit as it would have;
+  its pane is not handed off again for 24 hours.
+- **Recorded.** `agent_handoff_started` (with the verdict as `why=`) when
+  the new agent is launched, `agent_handoff_asked` when the old one is
+  asked, `agent_handed_off` when the new one is given the file,
+  `handoff_failed` (with `why=`) when it is given up; the first, the third
+  and the last reach `--notify` (`plan-event-v1`: `lead` is the old pane,
+  `plan` the plan it leads or null).
 
-**Fail-closed:** `--handoff` needs `--loop` and a coding-agents-kit whose
-`ak ps --json` answers (the session report this decision reads); without
-them the daemon refuses to start. A dry run launches nothing and records
-what it would do. With `--no-nudge` nothing is handed off either.
+**Fail-closed:** `--handoff` needs `--loop` and a coding-agents-kit 1.3.0 or
+later whose `ak ps --json` answers with a valid `sessions-v1` document (the
+session report this decision reads; a list with no session is an answer);
+without them the daemon refuses to start, naming what it needs.
+`start --resume` records the option, and a record written before it existed
+is read as the option being off. A dry run launches nothing and records
+once per pane what it would do (`agent_handoff`). With `--no-nudge` nothing
+is handed off either.
 
 It is not a way around a limit: the new agent runs on another of **your**
 accounts, the one `ak pick` finds with room. When no account qualifies the
@@ -941,10 +986,12 @@ miss one. Use `--exclude` for a pane you never want handed off.
 - OpenCode's screens have not been verified.
 - Accounts and usage are known only for agents started through `ak` on a
   machine whose kit answers `ak ps --json`; usage is as recent as the kit's
-  cache. A handoff acts only on the daemon's own machine, moves only what
-  the old agent wrote down, and after a daemon restart a handoff that was
-  under way is not finished: its new agent stays in the workspace named
-  `handoff <pane>` and you are told.
+  cache. A handoff acts only on the daemon's own machine and moves only what
+  the old agent wrote down. What the daemon knows about a handoff lives in
+  its memory, apart from the launch log: after a daemon restart a handoff
+  that was under way is not finished — its new agent stays in the workspace
+  named `handoff <pane>`, for you to close or use — and a pane that had
+  handed its work off is treated as any pane again.
 
 ### Of the loop
 
@@ -979,9 +1026,9 @@ miss one. Use `--exclude` for a pane you never want handed off.
 | A plan is reported `plan_stalled`, `plan_blocked` or `plan_no_lead` | three prompts without progress, a blocker in its state, or a gone lead with no successor to ask | look at the plan; `--brain` may decide stalls and some blockers; `--appoint` covers a lost lead if you granted it |
 | `start --brain` refuses to start | `ak` is missing or older than 1.3.0 (`--brain` is fail-closed) | install or upgrade coding-agents-kit, or start without `--brain` |
 | `start --loop --revive` refuses to start | `ak` is missing or older than 1.3.0 (`--revive` is fail-closed) | install or upgrade coding-agents-kit, or start without `--revive` |
-| `start --loop --handoff` refuses to start | `ak` is missing, or its `ak ps --json` does not answer with `sessions-v1` (`--handoff` is fail-closed) | upgrade coding-agents-kit to a release with `ak ps`, or start without `--handoff` |
+| `start --loop --handoff` refuses to start | `ak` is missing or older than 1.3.0, or its `ak ps --json` does not answer with `sessions-v1` (`--handoff` is fail-closed) | upgrade coding-agents-kit to a release with `ak ps`, or start without `--handoff` |
 | An agent shows no account on the map | it was not started through `ak`, its machine's kit has no `ak ps`, or `ak` is not on the `PATH` of a non-interactive shell there | start agents with `ak <kind> @profile`; `herdr-peers plans` on that machine shows what its report read |
-| An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is on another machine, excluded or out of scope; the pane already had its one handoff; or the hourly launch cap is reached | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
+| An agent near its limit is not handed off | no `--handoff`; the reading is older than 10 minutes or `unknown`; the window resets within 30 minutes; the agent has not worked in the last hour; it is still working (the handoff starts when its turn ends) or shows a dialog, a login or your draft; it is on another machine, excluded or out of scope; the pane had a handoff in the last 24 hours; the hourly launch cap (shared with revives) is reached; or a launch log was refused (`why=launch_log`: `handoff-log.json` or `revive-log.json` in the state directory is not this user's private regular file, or is malformed — remove it) | `fleet ui` shows the reading and its age; `autopilot logs` shows `handoff_failed` with `why=` |
 | The brain is retired at once | its account's profile defaults to a mode that skips approvals (auto, bypass, accept edits), or its agent did not come up within two minutes | `autopilot status` (its brain line) or `autopilot logs` names why (`why=permission_mode`, the excluded `@profile`, or `why=start_timeout`); change that profile's default, or exclude it with `--brain-kinds` |
 | A queued plan does not start | it waits for its `after` plan or another plan of its repository; or `queue_blocked` named why: not approved (or edited or amended since), no lead, its lead works elsewhere, on another machine, in a directory this machine cannot see, or on another plan, it already began, or it is a `launch` item; in a sequential queue the items after it wait too | fix what the reason names; the daemon reads the queue again on the next report |
 | `lead verify` exits 5 | a machine of the plan could not be reached | wait until it answers, or pass `--allow-unreached` to accept the risk (recorded) |
@@ -1003,7 +1050,7 @@ Every rule above is pinned by the suite (`bash tests/run.sh <scope>`):
 | Lead appointment: the grant, `--as-lane`, fence F10 and the one order, `lead verify`, protocol 2 vs a frozen 1.3.0 receiver | `lead` (`appoint.sh`) and `autopilot` (the drill) |
 | `fleet ui`: hostile maps, cleaned text, read-only | `fleet_ui` |
 | Accounts and usage: the fixed `ak ps` call, a missing, old, slow or hostile answer, what the map and the remote copies carry, what the watcher draws | `autopilot` (`accounts.sh`), `fleet_ui` |
-| The handoff: the grant, the trigger and every reason not to, one pick that excludes the account, the two prompts, the handoff file's checks, the caps shared with revive, giving up and releasing | `autopilot` (`handoff.sh`) |
+| The handoff: the grant and its fail-closed start, the trigger and every reason not to, the wait for the turn's end, one pick that excludes the account, the two prompts word for word and once, the handoff file's checks, the caps shared with revive and the fail-closed launch logs across a restart, giving up and releasing, the resume record with and without the option | `autopilot` (`handoff.sh`) |
 | No secret, prompt or screen text in any record | `security`, `autopilot` |
 
 ## 16. Environment reference

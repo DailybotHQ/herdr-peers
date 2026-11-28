@@ -763,21 +763,27 @@ def parse_sessions(data):
     data: it is checked whole before any of it is used, and one field out of
     the contract refuses all of it ({}). A session with no Herdr pane is
     skipped; of two sessions for one pane the later start wins."""
+    return read_sessions(data) or {}
+
+
+def read_sessions(data):
+    """The same, telling a refused answer (None) from a valid `sessions-v1`
+    document that lists no session in a Herdr pane ({})."""
     try:
         doc = json.loads(data.decode('utf-8'))
     except (ValueError, UnicodeDecodeError, RecursionError, AttributeError):
-        return {}
+        return None
     if not isinstance(doc, dict) or not isinstance(doc.get('schema'), str) \
             or doc['schema'] != SESSIONS_SCHEMA:
-        return {}
+        return None
     sessions = doc.get('sessions')
     if not isinstance(sessions, list) or len(sessions) > MAX_SESSIONS:
-        return {}
+        return None
     best = {}
     for session in sessions:
         found = session_account(session)
         if found is None:
-            return {}
+            return None
         pane, order, account = found
         if pane is not None and (pane not in best or order >= best[pane][0]):
             best[pane] = (order, account)

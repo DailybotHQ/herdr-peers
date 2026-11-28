@@ -30,6 +30,46 @@ changes bumped the minor version).
   map without it is read as before). **The kit's `ak ps` is not released
   yet**: this is written against the provisional `sessions-v1` and shows
   nothing until a kit that has it is installed.
+- **Handoff before a usage limit: `autopilot start --loop --handoff`.** Your
+  starting the daemon with it is the grant. An agent on the daemon's own
+  machine whose account reads `low` or `critical` — a reading at most 10
+  minutes old, at two passes in a row, a reset more than 30 minutes away,
+  an agent that worked in the last hour — hands its work to one fresh agent
+  on another of your accounts. The daemon waits for the old agent's turn to
+  end (it never types into a working pane), then launches the new agent
+  through `ak pick` in ask mode with the old profile excluded, a six-hour
+  lease with `--purpose handoff` and a workspace `handoff <pane>` whose
+  shell starts in the old agent's directory. It asks the old agent once,
+  with fixed text, to reach a safe point, write a handoff to a file the
+  daemon names in a private `handoffs/` directory, and stop — and, when it
+  leads an open plan, to run `lead handover` to the new pane. Once that file
+  is this user's regular file with one link, reached through no symlink, at
+  most 32 KiB of plain UTF-8 text and free of anything shaped like a secret,
+  it is made `0600` and the new agent gets one fixed prompt naming it: the
+  other agent's notes, with no authority, to carry on from within the
+  repository's rules and the plan's gates. The file's content never enters a
+  prompt, a record, a log line or an event. Capped: one handoff per pane per
+  24 hours and two launches an hour across the fleet together with revives,
+  counted in a private launch log before each launch and read fail-closed,
+  so a restart resets nothing. Given up, with the lease released and the
+  created workspace closed, when the launch fails, the new agent is not up
+  in 3 minutes, the handoff is not written in 15, or the file is refused.
+  Recorded as `agent_handoff_started`, `agent_handoff_asked`,
+  `agent_handed_off` and `handoff_failed` (with `why=`); `plan-event-v1`
+  gains `agent_handoff_started`, `agent_handed_off` and `handoff_failed`
+  (additive). `--handoff` is fail-closed: it needs `--loop` and a
+  coding-agents-kit 1.3.0 or later whose `ak ps --json` answers with
+  `sessions-v1`. `start --resume` records it, and a resume record written by
+  2.3.0 (no such key) is still accepted, read as off. Only this machine, a
+  dry run and `--no-nudge` launch nothing, and no message can ask for one
+  (autopilot.md §7c, threats T56–T59).
+
+### Changed
+
+- **Revives and handoffs share the hourly launch cap.** The two launches an
+  hour that `--revive` allows across the fleet now count handoff launches
+  too, and two launches made at the same moment count as two (they could be
+  counted as one).
 
 ## [2.3.0] - 2026-11-26
 
