@@ -122,10 +122,12 @@ Recommended: [coding-agents-kit](https://github.com/DailybotHQ/coding-agents-kit
 (`ak`) — optional, but lanes and debates work much better with it: account
 quota (`ak usage`, `ak pick`), leases, and one-command launches on a chosen
 account and provider (`ak claude @work1`). `herdr-peers debate panel`
-suggests it when it is missing.
+suggests it when it is missing. The fleet map and `autopilot --handoff`
+read each agent's account and usage from `ak ps` (1.6.0 and later); agents
+started before the kit was upgraded show no account.
 
 ```bash
-git clone --branch v1.5.1 https://github.com/DailybotHQ/coding-agents-kit
+git clone --branch v1.6.0 https://github.com/DailybotHQ/coding-agents-kit
 ./coding-agents-kit/install.sh
 ```
 
