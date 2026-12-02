@@ -815,7 +815,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "When the plan's state file last changed."
+                  "description": "When the plan last moved: the later of its journal's last event and its state's own update time."
                 },
                 "tasks_done": {
                   "type": [

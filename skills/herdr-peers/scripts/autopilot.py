@@ -176,6 +176,8 @@ ADOPT_EVERY = 6 * 3600     # at most one launch per plan in this window
 MAX_ADOPTS = 2             # launches per plan in all; then only the human is told
 ADOPT_START = 180          # seconds the fresh agent has to come up
 ADOPT_CLAIM = 600          # seconds the plan has to be claimed after the brief
+ADOPT_AWAY = 24 * 3600     # an agent at its limit whose plan a fresh agent took is not resumed beside it
+ADOPT_MAX_INTERVAL = 600   # --adopt needs passes at least this often: the orphan evidence is two looks
 ADOPT_RECENT = 24 * 3600   # a pending plan is acted on when its state changed this recently
 ADOPT_WINDOW = 14 * 86400  # or, with every agent of its checkout at a usage limit, within this window
 ADOPT_MIN_RESET = 1800     # a usage limit counts only when its reset is further away
@@ -950,8 +952,9 @@ class Autopilot(object):
             return
         if now - memo.limit_at < LIMIT_RETRY:
             return
-        if self.plans is not None and (addr in self.plans.revived_away or addr in self.plans.handoff_quiet):
-            return   # a revive or a handoff carried its work on: never resume it beside the new agent
+        if self.plans is not None and (addr in self.plans.revived_away or addr in self.plans.handoff_quiet
+                                       or addr in self.plans.adopt_away):
+            return   # a revive, a handoff or an adoption carried its work on: never resume it beside the new agent
         memo.limit_at = now
         if not self.nudge or memo.limit_tries >= MAX_LIMIT_RETRIES or has_draft(text, state):
             return
@@ -1055,6 +1058,8 @@ class PlanLoop(object):
         self.adopt_empty = {}       # (machine, repo, plan) -> (first seen with no agent, progress, last seen)
         self.adopt_times = {}       # (machine, repo, plan) -> when this daemon launched for it
         self.adopt_gone = {}        # address of a pane this daemon launched and released -> when
+        self.adopt_away = {}        # agents at their limit whose plan a fresh agent was launched for -> when
+        self.adopt_kept = set()     # (machine, repo): an excluded or out-of-scope pane was seen there this run
         self.refresh_jobs = []      # the refreshes running now (threads)
         if getattr(ap, 'handoff', False):
             # What an earlier daemon handed off or launched stays so across a restart
@@ -1790,7 +1795,12 @@ class PlanLoop(object):
         """Panes a revive or a handoff under way has claimed: the agents the daemon
         launched for them, and a lead a revive is asking to hand over."""
         busy = set('local:%s' % h['pane'] for h in self.handoffs.values())
-        busy.update('local:%s' % r['pane'] for r in self.adopts.values())
+        # An adoption under way: its fresh agent and the agents of that checkout; and
+        # the agents at their limit whose plan a fresh agent took.
+        for r in self.adopts.values():
+            busy.add('local:%s' % r['pane'])
+            busy.update(r.get('members') or [])
+        busy.update(a for a in self.adopt_away if a.startswith('local:'))
         for (machine, _plan), memo in self.memos.items():
             if machine == 'local' and memo.revive is not None:
                 busy.add('local:%s' % memo.revive['pane'])
@@ -2081,8 +2091,7 @@ class PlanLoop(object):
 
     def adopt_refusal(self, plan, members, limited, now, recency=True):
         """Why a pending plan may not be acted on, or None: it must be open, begun,
-        approved against its contract and plan digest as they are now, not tracked
-        by git, and changed in the last 24 hours — or longer ago, within the 14
+        approved by its live contract, not tracked by git, and moved in the last 24 hours — or longer ago, within the 14
         days, only when every agent of its checkout is at a usage limit."""
         if plan.get('class') != 'open':
             return 'blocked'
@@ -2118,6 +2127,11 @@ class PlanLoop(object):
             if isinstance(plan.get('plan'), str) and ADOPT_PLAN_RE.fullmatch(plan['plan']) \
                     and isinstance(plan.get('repo_root'), str) and plan['repo_root'].startswith('/'):
                 by_repo.setdefault(plan['repo_root'], []).append(plan)
+        for addr in [a for a, t in self.adopt_away.items() if now - t > ADOPT_AWAY]:
+            del self.adopt_away[addr]
+            self.ap.quiet.discard(addr)
+        whole = getattr(self.io, 'scope_whole', None)
+        whole = True if whole is None else bool(whole(machine))
         for repo in sorted(by_repo):
             if any(k[0] == machine and k[1] == repo for k in self.adopts):
                 continue   # one plan per checkout at a time: a launch is under way there
@@ -2125,6 +2139,28 @@ class PlanLoop(object):
                 del self.adopt_gone[addr]
             members = [p for p in self.adopt_members(by_repo[repo][0], rows, by_pane)
                        if '%s:%s' % (machine, p) not in self.adopt_gone]
+            # A checkout the human kept the daemon off: a pane there is excluded or outside
+            # the scope. Remembered for this run, so the checkout is left alone also after
+            # that pane closes: neither asked in nor launched in.
+            for pane in members:
+                row = by_pane.get(pane) or {}
+                if '%s:%s' % (machine, pane) in self.ap.exclude or not row.get('in_scope', True):
+                    self.adopt_kept.add((machine, repo))
+            if (machine, repo) in self.adopt_kept:
+                for plan in by_repo[repo]:
+                    self.adopt_empty.pop(self.adopt_key(machine, plan), None)
+                self.adopt_left(machine, by_repo[repo][0], (machine, repo, '-'), 'kept_pane')
+                continue
+            if not members and not whole:
+                continue   # a scope narrower than the machine: a checkout with no pane in it is outside it
+            # A handoff (§7c) has to do with an agent of this checkout: one fresh agent at a time.
+            taken = set(self.handoffs) | set(self.handed) | set(self.handoff_cancels) \
+                | set(self.handoff_seen) | set(self.launched) | set(self.handoff_times) \
+                | set('local:%s' % h['pane'] for h in self.handoffs.values())
+            if any('%s:%s' % (machine, p) in taken for p in members):
+                for plan in by_repo[repo]:
+                    self.adopt_empty.pop(self.adopt_key(machine, plan), None)
+                continue
             limited = [p for p in members if self.adopt_limited(machine, p, by_pane, agents, lag, now)]
             ok = [p for p in by_repo[repo] if self.adopt_refusal(p, members, limited, now) is None]
             if not ok:
@@ -2221,18 +2257,14 @@ class PlanLoop(object):
         ADOPT_EMPTY — two observations that far apart with the plan's progress
         unchanged — or every agent there is at a far-away usage limit. Only on the
         daemon's own machine, one fresh agent is launched for it, within the caps."""
-        if members:
-            why = 'usage_limit'
-            self.adopt_empty.pop(key, None)
-        else:
-            seen = self.adopt_empty.get(key)
-            if seen is None or seen[1] != plan['progress'] or now - seen[2] > ADOPT_GAP:
-                self.adopt_empty[key] = (now, plan['progress'], now)   # the count starts (over)
-                return
-            self.adopt_empty[key] = (seen[0], seen[1], now)
-            if now - seen[0] < ADOPT_EMPTY:
-                return
-            why = 'no_agent'
+        why = 'usage_limit' if members else 'no_agent'
+        seen = self.adopt_empty.get(key)
+        if seen is None or seen[1] != plan['progress'] or now - seen[2] > ADOPT_GAP or seen[3] != why:
+            self.adopt_empty[key] = (now, plan['progress'], now, why)   # the count starts (over)
+            return
+        self.adopt_empty[key] = (seen[0], seen[1], now, why)
+        if now - seen[0] < ADOPT_EMPTY:
+            return   # either way the evidence must hold for 15 minutes with the plan standing still
         if machine != 'local':
             self.adopt_left(machine, plan, key, 'other_machine')   # reported, never launched for
             return
@@ -2286,8 +2318,14 @@ class PlanLoop(object):
                            plan=plan['plan'])
             self.adopt_event('adopt_failed', 'local', plan['plan'], None, plan['repo_root'])
             return
-        self.adopts[key] = dict(made, state='starting', at=now, why=why, ready_seq=None)
+        there = ['%s:%s' % (machine, p) for p in members]
+        self.adopts[key] = dict(made, state='starting', at=now, why=why, ready_seq=None, members=there)
         self.adopt_empty.pop(key, None)
+        # The agents at their limit there: their plan is carried on by the fresh agent, so
+        # the screen pass does not tell them to resume beside it when their limit resets.
+        for addr in there:
+            self.adopt_away[addr] = now
+            self.ap.quiet.add(addr)
         new_addr = 'local:%s' % made['pane']
         self.ap.record(new_addr, made.get('kind'), Decision('prompt', 'plan_adopt_launched', why), 'nudged',
                        plan=plan['plan'])
@@ -2316,7 +2354,16 @@ class PlanLoop(object):
             return
         if r['state'] == 'briefed':
             if now - r['at'] > ADOPT_CLAIM:
-                self.adopt_abort(key, 'claim_timeout')
+                if (by_pane.get(pane) or {}).get('state') == 'working':
+                    # It is working — on the plan, as far as anybody can tell: nothing is
+                    # closed under it and nothing released. Recorded and told once; the
+                    # pane is then an agent like any other.
+                    del self.adopts[key]
+                    self.ap.record(addr, r.get('kind'), Decision('leave', 'plan_adopt_unclaimed', 'working'),
+                                   'left', plan=key[2])
+                    self.adopt_event('needs_human', 'local', key[2], addr, key[1])
+                else:
+                    self.adopt_abort(key, 'claim_timeout')
             return
         if not self.revive_can_prompt('local', pane, by_pane):
             if now - r['at'] > ADOPT_START:
@@ -2359,6 +2406,9 @@ class PlanLoop(object):
         # Its workspace is closed with it: while Herdr may still list the pane it is
         # nobody's agent, never asked about the plan.
         self.adopt_gone['%s:%s' % (key[0], r['pane'])] = self.ap.clock()
+        for old in r.get('members') or []:   # nobody carries their plan on after all
+            self.adopt_away.pop(old, None)
+            self.ap.quiet.discard(old)
         self.io.revive_release(r.get('kind'), r.get('profile'), r.get('workspace'))
         self.ap.record('local:%s' % r['pane'], r.get('kind'), Decision('leave', 'adopt_failed', why), 'left',
                        plan=key[2])
@@ -2517,9 +2567,14 @@ class PlanLoop(object):
             # Their checkout's agents are named only when they are on the map.
             mapped = set(a['pane'] for a in agents)
             pending = []
+            whole = getattr(self.io, 'scope_whole', None)
+            whole = True if whole is None else bool(whole(machine))
             for p in report.get('pending') or []:
+                there = [x for x in p.get('panes') or [] if x in mapped]
+                if not there and not whole:
+                    continue   # a scope narrower than the machine: never map a checkout outside it
                 pending.append(dict((k, p.get(k)) for k in PENDING_MAP_KEYS))
-                pending[-1]['panes'] = [x for x in p.get('panes') or [] if x in mapped]
+                pending[-1]['panes'] = there
             entry = {'machine': machine, 'label': self.io.label(machine),
                      'agents_state': 'unknown' if rows is None else 'ok',
                      'plans_state': info.get('state') or 'unknown',

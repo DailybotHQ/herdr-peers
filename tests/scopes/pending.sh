@@ -142,13 +142,13 @@ d = plan(c, 'PLAN_state_only', events=('approval',)); open(os.path.join(d, 'READ
 by = dict((p['plan'], p) for p in report(state_root(), {'w1:p1': c})['pending'])
 assert by['PLAN_edit']['began'] is True and by['PLAN_edit']['approved'] is True, \
     'a begun plan whose markdown changed since its approval is still approved by its contract'
-assert by['PLAN_state_only']['began'] is True and by['PLAN_state_only']['approved'] is True, \
-    'begun by its state alone (a task past pending)'
+assert by['PLAN_state_only']['began'] is False and by['PLAN_state_only']['approved'] is False, \
+    'A5: a status written into the state file is not a beginning: only a task start in the journal is'
 assert by['PLAN_amend']['approved'] is False, 'an amendment after the approval'
 assert by['PLAN_recontract']['approved'] is False, 'the contract changed after the approval'
 assert by['PLAN_unapproved']['approved'] is False, 'no approval at all'
 assert by['PLAN_other_cid']['approved'] is False, 'an approval that cites another contract id'
-assert by['PLAN_nojournal']['approved'] is None and by['PLAN_nojournal']['began'] is True
+assert by['PLAN_nojournal']['approved'] is None and by['PLAN_nojournal']['began'] is False
 assert by['PLAN_fresh_edit']['began'] is False and by['PLAN_fresh_edit']['approved'] is False, \
     'a plan that has not begun is bound to its markdown as it is now'
 assert F.plan_approved(os.path.join(c, '.dwp', 'plans', 'PLAN_edit')) is False, 'the queue\'s rule is unchanged'
@@ -952,13 +952,15 @@ assert [e[0] for e in io.events] == ['plan_adopt_launched', 'plan_adopted'], io.
 assert not any(k == 'keys' for k, _p, _t in io.sent), 'no pane is keyed'
 
 # 2. Every agent of the checkout at a usage limit that resets more than 30 minutes away: launched without
-#    the 15 minutes; a nearer reset, or no reset time, is waited for.
+#    away: launched once that has held for the same 15 minutes; a nearer reset, or no reset time, is waited for.
 for banner, want in ((LIMIT, 1), ("You've hit your usage limit. Try again in 10 minutes.\n", 0),
                      ("You've hit your usage limit.\n", 0)):
     io, ap = fresh()
     io.rows['local'] = [row('w1:p2', 'blocked', agent='codex')]; io.screens['w1:p2'] = banner
     io.report['local'] = rep(pend(panes=['w1:p2']))
     ap.run_pass(); step(ap); step(ap)
+    assert io.launched == [], 'R4: the limit must hold 15 minutes with the plan standing still'
+    wait_out(ap, A.ADOPT_EMPTY)
     assert len(io.launched) == want, (banner, io.launched, io.log)
     assert prompts_to(io, 'w1:p2') == [] or 'PLAN_7_left' not in ''.join(prompts_to(io, 'w1:p2')), \
         'an agent at its limit is never asked about the plan'
@@ -969,8 +971,43 @@ for banner, want in ((LIMIT, 1), ("You've hit your usage limit. Try again in 10 
 io, ap = fresh()
 io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
 io.report['local'] = rep(pend(panes=['w1:p2'], state_updated_at=ts(3 * 86400)))
-ap.run_pass(); step(ap); step(ap)
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY + 60)
 assert len(io.launched) == 1
+# R4: progress during the hold starts it over
+io, ap = fresh()
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2']))
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY - 180)
+io.report['local'] = rep(pend(panes=['w1:p2'], progress='c' * 16))
+wait_out(ap, 600)
+assert io.launched == [], 'the plan moved while its agent sat at the limit'
+# R1: once a fresh agent carries the plan, the agent at its limit is not told to resume beside it
+io, ap = fresh()
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2']))
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY + 60)
+assert len(io.launched) == 1 and 'local:w1:p2' in ap.plans.adopt_away and 'local:w1:p2' in ap.quiet
+before = len(io.sent)
+io.rows['local'] = [row('w1:p2', 'blocked'), row('w9:p1', 'idle')]; io.screens['w9:p1'] = READY
+io.report['local'] = rep(pend(panes=['w1:p2', 'w9:p1']))
+step(ap); step(ap)
+assert prompts_to(io, 'w9:p1') == [BRIEF]
+io.report['local'] = rep(plans=[led()])
+step(ap)
+assert io.events[-1][0] == 'plan_adopted'
+wait_out(ap, A.LIMIT_RETRY + 600)
+assert [x for x in io.sent if x[1] == 'w1:p2'] == [], 'nothing reaches the old pane: no retry prompt, no key'
+assert not [o for o in io.log if o[1] == 'usage_limit' and o[0] == 'nudged' and o[4] == 'local:w1:p2']
+# ... but when the launch is given up, nobody carries its plan on: it is retried as any pane at its limit
+io, ap = fresh()
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2']))
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY + 60)
+assert len(io.launched) == 1
+wait_out(ap, A.ADOPT_START + 120)
+assert io.released and 'local:w1:p2' not in ap.plans.adopt_away and 'local:w1:p2' not in ap.quiet
+wait_out(ap, A.LIMIT_RETRY + 600)
+assert [o for o in io.log if o[1] == 'usage_limit' and o[0] == 'nudged' and o[4] == 'local:w1:p2'], io.log
 io, ap = fresh()
 io.report['local'] = rep(pend(state_updated_at=ts(3 * 86400)))
 ap.run_pass(); wait_out(ap)
@@ -1020,13 +1057,39 @@ wait_out(ap, 600)
 io.rows['local'] = []; io.report['local'] = rep(pend())
 wait_out(ap, 600)
 assert io.launched == [], 'an agent was there meanwhile: the count starts over'
-# an agent the daemon may not prompt still counts as present
+# A3: an excluded or out-of-scope pane keeps the daemon off its checkout — while it is there, and for the
+# rest of this run after it closes. Recorded once.
 for extra in ({'exclude': ['local:w1:p2']}, {}):
     io, ap = fresh(**extra)
     io.rows['local'] = [row('w1:p2', 'idle', in_scope=bool(extra))]; io.screens['w1:p2'] = READY
     io.report['local'] = rep(pend(panes=['w1:p2'] if extra else []))
     ap.run_pass(); wait_out(ap); wait_out(ap)
     assert io.launched == [] and 'plan_adopt_asked' not in classes(io), extra
+    io.rows['local'] = []; io.report['local'] = rep(pend())
+    wait_out(ap); wait_out(ap)
+    assert io.launched == [] and io.noted == [], ('the pane closed: its checkout is still the human\'s', extra)
+    assert [o[2] for o in io.log if o[1] == 'plan_adopt_left'] == ['kept_pane'], io.log
+# an excluded pane at its limit does not make its checkout an orphan either
+io, ap = fresh(exclude=['local:w1:p2'])
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2']))
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == []
+# a scope narrower than the machine: a checkout with no pane in it is outside it — not launched for, not mapped
+io, ap = fresh()
+io.scope_whole = lambda machine: False
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap); wait_out(ap)
+assert io.launched == [] and io.noted == [] and 'pending' not in json.loads(io.saved)['machines'][0]
+io.rows['local'] = [row('w1:p2', 'idle')]; io.screens['w1:p2'] = READY
+io.report['local'] = rep(pend(panes=['w1:p2']), agents=[{'pane': 'w1:p2', 'cwd': '/r', 'repo_root': '/r', 'branch': None}])
+step(ap, 400)
+assert 'plan_adopt_asked' in classes(io) and json.loads(io.saved)['machines'][0]['pending'][0]['panes'] == ['w1:p2'], \
+    'with a pane of the scope in it the checkout is inside it'
+io, ap = fresh()
+io.report['local'] = rep(pend())
+ap.run_pass(); wait_out(ap)
+assert len(io.launched) == 1 and json.loads(io.saved)['machines'][0]['pending'], 'a scope that covers the machine'
 
 # 6. Caps: one launch per plan per 6 hours and two in all; two an hour across the fleet with revives
 #    and handoffs; across a restart (the log, not the memory, is what counts).
@@ -1143,6 +1206,77 @@ io.report['local'] = rep(pend(panes=['w9:p1']), pend('PLAN_8_other', panes=['w9:
 step(ap); step(ap); step(ap)
 assert len(io.launched) == 1 and 'plan_adopt_asked' not in classes(io)
 assert prompts_to(io, 'w9:p1') == [BRIEF], 'only its own plan is said to the fresh agent'
+
+# R5: at the claim deadline a fresh agent that is working is left alone: nothing closed, nothing released;
+# recorded and told once.
+io, ap = launched_and_up()
+io.report['local'] = rep(pend(panes=['w9:p1']))
+step(ap); step(ap)
+assert len(prompts_to(io, 'w9:p1')) == 1
+io.rows['local'] = [row('w9:p1', 'working')]
+wait_out(ap, A.ADOPT_CLAIM + 180)
+assert io.released == [] and not ap.plans.adopts, io.log
+assert ('left', 'plan_adopt_unclaimed', 'working', 'PLAN_7_left', 'local:w9:p1') in io.log
+assert [e[0] for e in io.events] == ['plan_adopt_launched', 'needs_human'], io.events
+wait_out(ap, 900)
+assert io.released == [] and len(io.launched) == 1 and [e[0] for e in io.events].count('needs_human') == 1
+
+# R2: --handoff and --adopt never both launch for one checkout.
+class Both(IO):
+    def __init__(self):
+        IO.__init__(self)
+        self.handoff_launched, self.marks, self.hlog = [], [], []
+    def handoff_marks(self): return list(self.marks)
+    def handoff_mark(self, when, what, addr): self.marks.append((when, what, addr)); return True
+    def handoff_history(self): return {'handoffs': list(self.hlog), 'launches': [t for t, _p, _r in self.noted]}
+    def handoff_note(self, when, addr): self.hlog.append((when, addr)); return True
+    def handoff_ready(self, pane, cwd, profile): return True
+    def capacity_refresh(self, kind, profile): return True
+    def handoff_launch(self, pane, cwd, kinds, profile):
+        new = 'w%d:p1' % self.next_pane
+        self.next_pane += 1
+        self.handoff_launched.append((pane, new))
+        return {'pane': new, 'terminal': 't', 'workspace': new.split(':')[0], 'kind': 'claude', 'profile': '@spare'}
+    def handoff_path(self, pane): return '/state/handoffs/x.md'
+    def handoff_check(self, path): return 'absent'
+    def revive_history(self, plan=None): return []
+    def revive_note(self, t, plan=None): pass
+def acct(verdict='critical', headroom=4, resets_in=7200, age=40):
+    return {'kind': 'claude', 'profile': '@work', 'provider': None, 'posture': 'ask', 'verdict': verdict,
+            'headroom_pct': headroom, 'resets_at': ts(-resets_in), 'age_s': age, 'cli': 'claude', 'pid_verified': True}
+def both():
+    io = Both()
+    return io, A.Autopilot(io, clock=lambda: now[0], sleep=lambda s: None, confirm=0, loop=True, grace=0,
+                           adopt=True, handoff=True)
+# its one agent runs low while it works: the handoff takes it; the adoption leaves that checkout alone
+io, ap = both()
+io.rows['local'] = [row('w1:p2', 'working')]; io.screens['w1:p2'] = READY
+agents = [{'pane': 'w1:p2', 'cwd': '/r', 'repo_root': '/r', 'branch': 'main', 'account': acct()}]
+io.report['local'] = rep(pend(panes=['w1:p2']), agents=agents)
+ap.run_pass(); step(ap); step(ap)
+io.rows['local'] = [row('w1:p2', 'idle')]
+step(ap); step(ap)
+assert [old for old, _new in io.handoff_launched] == ['w1:p2'], (io.handoff_launched, io.log)
+io.report['local'] = rep(pend(panes=['w1:p2']), agents=[dict(agents[0], account=acct(age=40))])
+wait_out(ap, A.ADOPT_EMPTY + 600)
+assert io.launched == [] and 'plan_adopt_asked' not in classes(io), 'no adoption on top of a handoff'
+assert len(io.handoff_launched) == 1
+# the other way: while an adoption is under way its checkout's agents and its fresh agent are busy for a handoff
+io, ap = both()
+io.rows['local'] = [row('w1:p2', 'blocked')]; io.screens['w1:p2'] = LIMIT
+io.report['local'] = rep(pend(panes=['w1:p2']))
+ap.run_pass(); wait_out(ap, A.ADOPT_EMPTY + 60)
+assert len(io.launched) == 1 and io.handoff_launched == []
+busy = ap.plans.handoff_busy()
+assert 'local:w1:p2' in busy and 'local:w9:p1' in busy, busy
+pm = ap.panes['local:w1:p2']
+keep = (pm.limit_at, pm.worked_at)
+pm.limit_at, pm.worked_at = 0.0, now[0]
+reading = lambda b: ap.plans.handoff_reading('w1:p2', 'local:w1:p2', row('w1:p2', 'working'),
+                                             {'account': acct()}, 0, now[0], b)
+ap.quiet.discard('local:w1:p2')
+assert reading(set()) is not None and reading(busy) is None, 'the same reading calls for a handoff only when not busy'
+pm.limit_at, pm.worked_at = keep
 print('ok')
 PY
 assert_rc "--adopt: an orphan plan gets one fresh agent, briefed once on a re-read plan; caps, give-up and release" 0
@@ -1250,4 +1384,203 @@ assert_contains "and is closed with it" "$(cat "$FAKE_HERDR_DIR/local/workspaces
 assert_not_contains "no permission-bypass flag is ever typed" "$(cat "$FAKE_HERDR_DIR/argv.log" 2>/dev/null)" "dangerously"
 export PATH=$PD_OLDPATH
 
+unset FAKE_AK_DIR
+
+# --- the final review's findings on the report: what git tracks, the contract's identity, what "moved" means ---
+run python3 - "$PD_SCRIPTS" "$WORK" <<'PY'
+import hashlib, json, os, stat, subprocess, sys, tempfile, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import fleet_report as F
+work = os.path.join(sys.argv[2], 'review'); os.makedirs(work)
+tempfile.tempdir = work
+NOW = time.time()
+ENV = dict(os.environ, GIT_CONFIG_GLOBAL='/dev/null', GIT_AUTHOR_NAME='a', GIT_AUTHOR_EMAIL='a@example.invalid',
+           GIT_COMMITTER_NAME='a', GIT_COMMITTER_EMAIL='a@example.invalid')
+os.environ.update(ENV)
+def sh(*argv, **kw):
+    subprocess.run(list(argv), check=True, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+def git_repo():
+    r = os.path.realpath(tempfile.mkdtemp()); sh('git', 'init', '-q', r)
+    return r
+def stamp(ago): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - ago))
+def cid_of(doc):
+    body = dict((k, v) for k, v in doc.items() if k != 'contract_id')
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+def write_plan(d, pid, contract=None, events=None, updated=None):
+    os.makedirs(d, exist_ok=True)
+    state = {'status': 'in_progress', 'tasks': [{'id': 'T-1', 'title': 'A', 'status': 'completed'},
+                                                {'id': 'T-2', 'title': 'B', 'status': 'pending'}]}
+    if updated is not None:
+        state['updated_at'] = stamp(updated)
+    json.dump(state, open(os.path.join(d, 'state.json'), 'w'))
+    contract = contract or {'plan': pid, 'title': 'T'}
+    json.dump(contract, open(os.path.join(d, 'contract.json'), 'w'))
+    open(os.path.join(d, 'README.md'), 'w').write('# x\n')
+    if events is None:
+        events = [{'type': 'approval', 'contract_id': cid_of(contract), 'plan_digest': 'x'}, {'type': 'task_start'}]
+    with open(os.path.join(d, 'journal.ndjson'), 'w') as fh:
+        for ev in events:
+            fh.write(json.dumps(ev) + '\n')
+    return d
+def pending(repo):
+    r = F.report({'w1:p1': repo}, root=tempfile.mkdtemp(), now=NOW, servers=['a' * 64])
+    assert F.valid_report(r)
+    return dict((p['plan'], p) for p in r['pending'])
+
+# A1. A plan that came through git is tracked however it came.
+c = git_repo(); write_plan(os.path.join(c, '.dwp', 'plans', 'PLAN_C'), 'PLAN_C')
+write_plan(os.path.join(c, '.dwp', 'plans', 'PLAN_L'), 'PLAN_L')
+sh('git', 'add', '-f', '.dwp/plans/PLAN_C', cwd=c); sh('git', 'commit', '-qm', 'x', cwd=c)
+got = pending(c)
+assert got['PLAN_C']['tracked'] is True and got['PLAN_L']['tracked'] is False, 'the control: committed, and local'
+# ... committed under another case of the same directory (the same directory on a case-insensitive file system)
+k = git_repo(); write_plan(os.path.join(k, '.dwp', 'Plans', 'PLAN_K'), 'PLAN_K')
+sh('git', 'add', '-f', '.', cwd=k); sh('git', 'commit', '-qm', 'x', cwd=k)
+assert F.tracked_plans(k) == {'plan_k'}, 'the index is asked without regard to case'
+assert all(p['tracked'] is True for p in pending(k).values()), 'where the file system lists it, it is tracked'
+u = git_repo(); write_plan(os.path.join(u, '.dwp', 'plans', 'plan_mixed'), 'plan_mixed')
+sh('git', 'add', '-f', '.', cwd=u); sh('git', 'commit', '-qm', 'x', cwd=u)
+os.rename(os.path.join(u, '.dwp', 'plans', 'plan_mixed'), os.path.join(u, '.dwp', 'plans', 'PLAN_tmp'))
+os.rename(os.path.join(u, '.dwp', 'plans', 'PLAN_tmp'), os.path.join(u, '.dwp', 'plans', 'PLAN_MIXED'))
+assert pending(u)['PLAN_MIXED']['tracked'] is True, 'a plan directory renamed to another case is the tracked one'
+# ... the plans directory is a submodule
+sub = git_repo(); write_plan(os.path.join(sub, 'PLAN_S'), 'PLAN_S'); sh('git', 'add', '.', cwd=sub); sh('git', 'commit', '-qm', 's', cwd=sub)
+par = git_repo()
+sh('git', '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, '.dwp/plans', cwd=par); sh('git', 'commit', '-qm', 'sm', cwd=par)
+assert F.tracked_plans(par) is None, 'a gitlink at the plans directory: every plan counts as tracked'
+assert all(p['tracked'] is True for p in pending(par).values())
+write_plan(os.path.join(par, '.dwp', 'plans', 'PLAN_added_later'), 'PLAN_added_later')
+assert pending(par)['PLAN_added_later']['tracked'] is True, 'also one written into the submodule afterwards'
+# ... the plan directory holds a repository of its own
+n = git_repo(); nd = write_plan(os.path.join(n, '.dwp', 'plans', 'PLAN_N'), 'PLAN_N')
+sh('git', 'init', '-q', nd); sh('git', 'add', '.', cwd=nd); sh('git', 'commit', '-qm', 'n', cwd=nd)
+assert F.plan_in_tree(nd, n) is False and pending(n)['PLAN_N']['tracked'] is True
+assert F.plan_in_tree(os.path.join(c, '.dwp', 'plans', 'PLAN_L'), c) is True
+assert F.plan_in_tree('/nonexistent/dir', c) is False, 'when git cannot say: tracked'
+real = F.run_bounded
+F.run_bounded = lambda argv, timeout, limit, env=None: b'not an index line\0'
+try:
+    assert F.tracked_plans(c) is None, 'an answer of another shape: when in doubt, tracked'
+finally:
+    F.run_bounded = real
+
+# A4. No hook of a repository the report was only told about runs: fsmonitor is off for every git call.
+h = git_repo(); write_plan(os.path.join(h, '.dwp', 'plans', 'PLAN_H'), 'PLAN_H')
+marker = os.path.join(work, 'fsmonitor-ran')
+hook = os.path.join(work, 'hook.sh')
+open(hook, 'w').write('#!/bin/sh\n: >"%s"\nexit 1\n' % marker); os.chmod(hook, 0o755)
+sh('git', 'config', 'core.fsmonitor', hook, cwd=h)
+subprocess.run(['git', 'status'], cwd=h, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+assert os.path.exists(marker), '(the hook does run for an ordinary git status: the check means something)'
+os.remove(marker)
+assert pending(h)['PLAN_H']['tracked'] is False
+assert not os.path.exists(marker), 'the report ran no fsmonitor hook'
+seen = []
+real_popen, real_run = subprocess.Popen, subprocess.run
+def spy_popen(argv, *a, **kw): seen.append((list(argv), kw.get('env'))); return real_popen(argv, *a, **kw)
+def spy_run(argv, *a, **kw): seen.append((list(argv), kw.get('env'))); return real_run(argv, *a, **kw)
+subprocess.Popen, subprocess.run = spy_popen, spy_run
+try:
+    pending(h)
+finally:
+    subprocess.Popen, subprocess.run = real_popen, real_run
+gits = [(argv, env) for argv, env in seen if argv[:1] == ['git']]
+assert len(gits) >= 3, gits
+for argv, env in gits:
+    assert argv[1:3] == ['-c', 'core.fsmonitor=false'], argv
+    assert env is not None and env.get('GIT_OPTIONAL_LOCKS') == '0', argv
+
+# A2. A stamped contract id is believed only when it is the contract's own digest.
+t = git_repo()
+good = {'plan': 'PLAN_T', 'title': 'T'}; good['contract_id'] = cid_of(good)
+td = write_plan(os.path.join(t, '.dwp', 'plans', 'PLAN_T'), 'PLAN_T', contract=good)
+assert F.live_contract_id(td) == good['contract_id'] and pending(t)['PLAN_T']['approved'] is True
+edited = dict(good, tasks=['rewritten after the approval'], gates=[])   # the stamp is kept
+json.dump(edited, open(os.path.join(td, 'contract.json'), 'w'))
+assert F.live_contract_id(td) is None and pending(t)['PLAN_T']['approved'] is False, \
+    'a contract edited in place under its old stamp is approved by nobody'
+json.dump({'plan': 'PLAN_T', 'title': 'T', 'contract_id': 'contract-1'}, open(os.path.join(td, 'contract.json'), 'w'))
+with open(os.path.join(td, 'journal.ndjson'), 'w') as fh:
+    fh.write(json.dumps({'type': 'approval', 'contract_id': 'contract-1', 'plan_digest': 'x'}) + '\n')
+    fh.write(json.dumps({'type': 'task_start'}) + '\n')
+assert pending(t)['PLAN_T']['approved'] is False, 'a made-up stamp that the approval cites is no identity'
+unstamped = {'plan': 'PLAN_T', 'title': 'no stamp'}
+write_plan(td, 'PLAN_T', contract=unstamped)
+assert F.live_contract_id(td) == cid_of(unstamped) and pending(t)['PLAN_T']['approved'] is True
+# the same function serves the queue (T47): a stamped revision under contracts/ must be its own digest too
+rev = {'plan': 'PLAN_T', 'revision': 1, 'title': 'r1'}; rev['contract_id'] = cid_of(rev)
+os.makedirs(os.path.join(td, 'contracts'))
+json.dump(rev, open(os.path.join(td, 'contracts', 'contract.r1.json'), 'w'))
+assert F.live_contract_id(td) == rev['contract_id']
+json.dump(dict(rev, title='changed in place'), open(os.path.join(td, 'contracts', 'contract.r1.json'), 'w'))
+assert F.live_contract_id(td) is None
+
+# A5. Began: only a task start in the journal. Moved: the later of the journal's last event and the state's own
+# update time, never later than the files themselves — a touched file is not a plan that moved.
+m = git_repo()
+write_plan(os.path.join(m, '.dwp', 'plans', 'PLAN_status_only'), 'PLAN_status_only',
+           events=[{'type': 'approval', 'contract_id': cid_of({'plan': 'PLAN_status_only', 'title': 'T'}), 'plan_digest': 'x'}])
+old = write_plan(os.path.join(m, '.dwp', 'plans', 'PLAN_old'), 'PLAN_old', updated=20 * 86400,
+                 events=[{'type': 'approval', 'contract_id': cid_of({'plan': 'PLAN_old', 'title': 'T'}),
+                          'plan_digest': 'x', 'ts': stamp(21 * 86400)},
+                         {'type': 'task_start', 'ts': stamp(20 * 86400)}])
+three = write_plan(os.path.join(m, '.dwp', 'plans', 'PLAN_3d'), 'PLAN_3d', updated=4 * 86400,
+                   events=[{'type': 'approval', 'contract_id': cid_of({'plan': 'PLAN_3d', 'title': 'T'}),
+                            'plan_digest': 'x', 'ts': stamp(5 * 86400)},
+                           {'type': 'task_start', 'ts': stamp(3 * 86400)}])
+future = write_plan(os.path.join(m, '.dwp', 'plans', 'PLAN_future'), 'PLAN_future', updated=-30 * 86400,
+                    events=[{'type': 'approval', 'contract_id': cid_of({'plan': 'PLAN_future', 'title': 'T'}),
+                             'plan_digest': 'x'}, {'type': 'task_start', 'ts': stamp(-30 * 86400)}])
+for d in (three, future):
+    for name in ('state.json', 'journal.ndjson'):
+        os.utime(os.path.join(d, name), (NOW - 2 * 86400, NOW - 2 * 86400))
+got = pending(m)
+assert got['PLAN_status_only']['began'] is False, 'a status in the state file is not a beginning'
+assert 'PLAN_old' not in got, 'its files were just written, but the plan itself last moved 20 days ago'
+age = lambda p: NOW - F.seconds_of(p['state_updated_at'])
+assert abs(age(got['PLAN_3d']) - 3 * 86400) < 5, 'the later of the journal (3 days) and the state (4 days)'
+assert abs(age(got['PLAN_future']) - 2 * 86400) < 5, 'a time in the future is cut to when the files changed'
+os.utime(os.path.join(three, 'state.json'), None)   # touched now
+assert abs(age(pending(m)['PLAN_3d']) - 3 * 86400) < 5, 'touching the state file moves nothing'
+
+# R3. The journal moves while the state file lags: the plan's progress, and its time, move with it.
+j = git_repo(); jd = write_plan(os.path.join(j, '.dwp', 'plans', 'PLAN_J'), 'PLAN_J', updated=3600,
+                                events=[{'type': 'approval', 'contract_id': cid_of({'plan': 'PLAN_J', 'title': 'T'}),
+                                         'plan_digest': 'x', 'ts': stamp(7200)}, {'type': 'task_start', 'ts': stamp(3600)}])
+before = pending(j)['PLAN_J']
+state_bytes = open(os.path.join(jd, 'state.json'), 'rb').read()
+with open(os.path.join(jd, 'journal.ndjson'), 'a') as fh:
+    fh.write(json.dumps({'type': 'gate_run', 'task': 'T-2', 'exit_code': 0, 'ts': stamp(60)}) + '\n')
+after = pending(j)['PLAN_J']
+assert open(os.path.join(jd, 'state.json'), 'rb').read() == state_bytes, '(the state file is unchanged)'
+assert after['progress'] != before['progress'], 'a journal that grew is progress the daemon sees'
+assert abs(age(before) - 3600) < 5 and abs(age(after) - 60) < 5, (age(before), age(after))
+assert pending(j)['PLAN_J']['progress'] == after['progress'], 'and a journal that stands still is not'
+assert F.journal_tail(os.path.join(j, 'nowhere')) is None
+os.symlink(os.path.join(jd, 'journal.ndjson'), os.path.join(work, 'jl'))
+ld = os.path.join(work, 'linked'); os.makedirs(ld); os.symlink(os.path.join(jd, 'journal.ndjson'), os.path.join(ld, 'journal.ndjson'))
+assert F.journal_tail(ld) is None, 'a symlinked journal is not read'
+print('ok')
+PY
+assert_rc "the review's findings on the report: tracked however it came through git, the contract's own identity, no hook, what moved" 0
+assert_eq "(scripted review checks on the report ran to their end)" "ok" "$OUT"
+
+# R6. The orphan evidence is two looks at most 15 minutes apart: --adopt refuses passes too far apart to give it.
+loop_world adopt_interval
+PD_BIN="$WORLD/bin"; mkdir -p "$PD_BIN"; ln -s "$ROOT/tests/fakes/agentkit/ak" "$PD_BIN/ak"
+PD_OLDPATH=$PATH; export PATH="$PD_BIN:$PATH"
+export FAKE_AK_DIR="$WORLD/ak"; mkdir -p "$FAKE_AK_DIR"
+run "$HELPER" autopilot --loop --once --adopt --dry-run --interval 601
+assert_rc "--adopt with passes more than 10 minutes apart is a usage error" 2
+assert_contains "and says what it needs" "$ERR" "--adopt needs --interval of at most 600 seconds"
+run "$HELPER" autopilot start --loop --adopt --interval 900
+assert_rc "and a background start refuses too" 2
+run "$HELPER" autopilot status
+assert_contains "nothing was started" "$OUT" "not running"
+run "$HELPER" autopilot --loop --once --adopt --dry-run --interval 600
+assert_rc "an interval of 10 minutes is accepted" 0
+run "$HELPER" autopilot --loop --once --dry-run --interval 900
+assert_rc "without --adopt a long interval is as before" 0
+export PATH=$PD_OLDPATH
 unset FAKE_AK_DIR

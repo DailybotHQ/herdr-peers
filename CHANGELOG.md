@@ -88,6 +88,36 @@ changes bumped the minor version).
   another machine is recorded, never launched for. Events
   `plan_adopt_launched` and `adopt_failed` reach `--notify`. A dry run and
   `--no-nudge` launch nothing.
+- **Hardening of pending plans and `--adopt` from the final review.**
+  - *Tracked by git, however it came.* The index is asked without regard to
+    case; a submodule at the plans directory or above it, a plan directory
+    that holds a repository of its own, and any answer git gives in another
+    shape all count as tracked. Every git command the report runs has the
+    repository's file-system monitor hook off and takes no optional lock.
+  - *The contract's own identity.* An approval must cite the contract id
+    computed as the plan tool defines it; a contract edited in place under
+    its old stamped id is approved by nobody — for pending plans and for
+    the plan queue.
+  - *Began and moved.* A pending plan began only by a task start in its
+    journal. It last moved at the later of its journal's last event and its
+    state's own update time, never later than those files changed; its
+    progress digest includes the journal, so a plan whose state file lags
+    its journal is not taken for stopped.
+  - *`--exclude` and `--scope` keep the daemon off a checkout.* A checkout
+    with an excluded or out-of-scope pane is neither asked in nor launched
+    in for the rest of the run (`plan_adopt_left why=kept_pane`); with a
+    scope narrower than a machine a checkout with no pane of the scope is
+    neither launched for nor mapped.
+  - *One fresh agent at a time.* `--handoff` and `--adopt` never both
+    launch for one checkout. The agents at their limit whose plan a fresh
+    agent took are not told to resume when their limit resets (24 hours,
+    unless the launch was given up).
+  - *The usage-limit orphan holds 15 minutes too*, with the plan standing
+    still, like the empty checkout.
+  - *A working agent is not closed.* At the claim deadline a fresh agent
+    that is working is left alone and you are told (`needs_human`).
+  - *`--adopt` refuses `--interval` above 600 seconds*, with which the
+    orphan evidence could never hold.
 - **Accounts and usage on the map.** When a machine has coding-agents-kit
   and its `ak ps --json` answers (`sessions-v1`), that machine's report asks
   it once — one fixed command, no input, 10 seconds, at most 256 KiB, the

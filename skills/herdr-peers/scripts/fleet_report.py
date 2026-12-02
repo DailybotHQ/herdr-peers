@@ -62,6 +62,9 @@ MAX_PANES = 512
 MAX_LIST = 32
 MAX_EPOCH = 10 ** 9
 GIT_TIMEOUT = 5
+# Every git call the report makes on a repository it was only told about: no
+# fsmonitor hook of that repository is run, and no optional lock is taken.
+GIT_BASE = ('git', '-c', 'core.fsmonitor=false')
 OPEN_ASK_WINDOW = 2 * 3600   # an ask older than this was abandoned, not awaited
 SESSIONS_SCHEMA = 'sessions-v1'   # coding-agents-kit's `ak ps --json` (provisional until the kit ships it)
 AK_PS_ARGV = ('ps', '--json')     # the one command asked of `ak`, after its path: fixed
@@ -484,7 +487,7 @@ class Git(object):
             found = None
             if os.path.isdir(path):
                 try:
-                    proc = subprocess.run(['git', '-C', path, 'rev-parse', '--git-common-dir'],
+                    proc = subprocess.run(list(GIT_BASE) + ['-C', path, 'rev-parse', '--git-common-dir'],
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                           stdin=subprocess.DEVNULL, timeout=GIT_TIMEOUT,
                                           env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
@@ -506,7 +509,7 @@ class Git(object):
         if os.path.isdir(cwd):
             try:
                 proc = subprocess.run(
-                    ['git', '-C', cwd, 'rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'],
+                    list(GIT_BASE) + ['-C', cwd, 'rev-parse', '--show-toplevel', '--abbrev-ref', 'HEAD'],
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                     timeout=GIT_TIMEOUT, env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
                 lines = proc.stdout.decode('utf-8', 'replace').splitlines()
@@ -681,7 +684,7 @@ def find_ak():
     return None
 
 
-def run_bounded(argv, timeout, limit):
+def run_bounded(argv, timeout, limit, env=None):
     """The standard output of `argv` (no input, errors dropped) when it exits
     0 within `timeout` seconds having printed at most `limit` bytes; else
     None. Never more than `limit` bytes are kept, and the child is killed
@@ -689,7 +692,8 @@ def run_bounded(argv, timeout, limit):
     try:
         # Its own session: a slow or talkative child is killed with everything it started.
         proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+                                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
+                                env=env)
     except (OSError, ValueError):
         return None
     chunks, size, ended = [], 0, False
@@ -1235,8 +1239,9 @@ def inside(base, *parts):
 
 def live_contract_id(plan_dir):
     """The id of the plan's live contract (the highest revision under
-    `contracts/`, else `contract.json`): its stamped id, else the SHA-256 of
-    its canonical form without the id. None when there is none to read."""
+    `contracts/`, else `contract.json`): the SHA-256 of its canonical form
+    without the id. None when there is none to read, or when it carries a
+    stamped id that is not that digest (a contract changed in place)."""
     best = None
     chain = os.path.join(plan_dir, 'contracts')
     if os.path.isdir(chain) and not os.path.islink(chain):
@@ -1255,11 +1260,20 @@ def live_contract_id(plan_dir):
         best = load_json(os.path.join(plan_dir, 'contract.json'), MAX_CONTRACT_BYTES)
     if not isinstance(best, dict):
         return None
-    stamped = best.get('contract_id')
-    if isinstance(stamped, str) and stamped:
-        return stamped
+    # The contract's identity as the plan tool defines it: the SHA-256 of its
+    # canonical bytes without the `contract_id` field. A stamped id is believed
+    # only when it is that digest: a contract edited in place under its old
+    # stamp has no identity an approval could cite.
     body = dict((k, v) for k, v in best.items() if k != 'contract_id')
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()
+    try:
+        computed = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':'))
+                                  .encode('utf-8')).hexdigest()
+    except (TypeError, ValueError, RecursionError):
+        return None
+    stamped = best.get('contract_id')
+    if stamped is not None and stamped != computed:
+        return None
+    return computed
 
 
 def plan_markdown_digest(plan_dir):
@@ -1621,18 +1635,106 @@ def known_repos(root, tops, now=None, remember=False):
 
 
 def tracked_plans(base):
-    """The names of the plan directories of `base` that hold a file git
-    tracks, or None when git cannot say (then every plan counts as tracked)."""
-    out = run_bounded(['git', '-C', base, 'ls-files', '-z', '--', '/'.join(('.dwp', 'plans'))],
-                      GIT_TIMEOUT, MAX_TRACKED_BYTES)
+    """The case-folded names of the plan directories of `base` that git tracks
+    anything of, or None when git cannot say — or when the plans directory
+    itself, or a directory above it, came through git as a submodule — and
+    then every plan counts as tracked. The index is asked without regard to
+    case: on a case-insensitive file system a plan committed under another
+    spelling of the plans directory is the same directory."""
+    out = run_bounded(list(GIT_BASE) + ['-C', base, 'ls-files', '-s', '-z', '--', ':(icase).dwp'],
+                      GIT_TIMEOUT, MAX_TRACKED_BYTES, env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
     if out is None:
         return None
     names = set()
     for raw in out.split(b'\0'):
-        parts = raw.decode('utf-8', 'replace').split('/')
-        if len(parts) >= 4 and parts[0] == '.dwp' and parts[1] == 'plans':
+        if not raw:
+            continue
+        meta, tab, path = raw.decode('utf-8', 'replace').partition('\t')
+        if not tab:
+            return None   # not the index format this reads: when in doubt, tracked
+        parts = [part.casefold() for part in path.split('/')]
+        if parts[0] != '.dwp':
+            continue
+        gitlink = meta.split(' ', 1)[0] == '160000'
+        if gitlink and (len(parts) == 1 or (len(parts) == 2 and parts[1] == 'plans')):
+            return None   # the plans directory itself arrived as a submodule
+        if len(parts) >= 3 and parts[1] == 'plans':
             names.add(parts[2])
     return names
+
+
+def plan_in_tree(plan_dir, base):
+    """True when git places `plan_dir` in the working tree `base` itself — not in
+    a repository of its own nested inside it, nor in a submodule. False when it
+    is elsewhere or git cannot say."""
+    out = run_bounded(list(GIT_BASE) + ['-C', plan_dir, 'rev-parse', '--show-toplevel'],
+                      GIT_TIMEOUT, 8192, env=dict(os.environ, GIT_OPTIONAL_LOCKS='0'))
+    if out is None:
+        return False
+    try:
+        top = os.path.realpath(out.decode('utf-8').rstrip('\n'))
+    except (UnicodeDecodeError, OSError, ValueError):
+        return False
+    return top == base
+
+
+def journal_tail(plan_dir):
+    """(size, time of its last event in epoch seconds or None, its own change
+    time) of the plan's journal, read from its last 64 KiB without following a
+    symlink; None when there is no readable journal. The journal moves at every
+    task start, gate and observation, also while the state file stands still."""
+    path = os.path.join(plan_dir, 'journal.ndjson')
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_JOURNAL_BYTES:
+            return None
+        os.lseek(fd, max(0, info.st_size - 65536), os.SEEK_SET)
+        data = b''
+        while len(data) < 65536:
+            chunk = os.read(fd, 65536 - len(data))
+            if not chunk:
+                break
+            data += chunk
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    last = None
+    for line in reversed(data.split(b'\n')):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line.decode('utf-8'))
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            break   # a cut or unreadable last line says nothing
+        if isinstance(event, dict):
+            last = seconds_of(event.get('ts'))
+        break
+    return info.st_size, last, info.st_mtime
+
+
+def plan_moved(state, state_mtime, tail):
+    """When a pending plan last moved (epoch seconds): the later of its journal's
+    last event and its state's own `updated_at` — never later than the files
+    that say so were themselves changed. A plan that states neither is as old
+    as its state file."""
+    stated = []
+    if isinstance(state, dict):
+        own = seconds_of(state.get('updated_at'))
+        if own is not None:
+            stated.append(own)
+    newest = state_mtime
+    if tail is not None:
+        if tail[1] is not None:
+            stated.append(tail[1])
+        newest = max(newest, tail[2])
+    if not stated:
+        return state_mtime
+    return min(max(stated), newest)
 
 
 def pending_in(base, led, panes_by_top, git, now):
@@ -1673,16 +1775,30 @@ def pending_in(base, led, panes_by_top, git, now):
             tracked = tracked_plans(base)   # asked once per repository, and only when a plan is pending
         plan_dir = os.path.dirname(path)
         done, total, current = task_progress(state)
-        began = plan_started(plan_dir, state)
+        tail = journal_tail(plan_dir)
+        moved = plan_moved(state, changed, tail)
+        if moved < now - PENDING_WINDOW:
+            continue   # its file was touched; the plan itself has not moved for 14 days
+        # Began: a task start in its journal — the plan tool's own record, not a status
+        # anybody can write into the state file.
+        facts = journal_facts(plan_dir)
+        began = bool(facts and facts[1])
+        # Its progress as the daemon compares it: the state's digest and the journal's
+        # size, so a plan whose journal grows while its state file lags is seen to move.
+        progress = hashlib.sha256(('%s:%s' % (progress, tail[0] if tail else '-'))
+                                  .encode('ascii')).hexdigest()[:16]
         found.append({
             'plan': name, 'repo_root': base, 'plan_dir': plan_dir, 'class': cls,
             'blocker_class': block_class, 'progress': progress,
-            'state_updated_at': stamp_of(changed), 'tasks_done': done, 'tasks_total': total,
+            'state_updated_at': stamp_of(moved), 'tasks_done': done, 'tasks_total': total,
             # A begun plan: approved by its live contract id (its markdown is rewritten as it
             # executes); one that has not begun: by contract id and markdown digest.
             'current_task': current, 'approved': plan_approved(plan_dir, began),
             'began': began,
-            'tracked': True if tracked is None else name in tracked,
+            # Tracked: git holds something of it (asked without regard to case), or it does
+            # not sit in this working tree itself (a nested repository, a submodule), or
+            # git could not say. When in doubt, tracked.
+            'tracked': tracked is None or name.casefold() in tracked or not plan_in_tree(plan_dir, base),
             'panes': sorted(panes_by_top.get(base, []))[:MAX_LIST],
             'detail': plan_detail(state, plan_dir),
         })

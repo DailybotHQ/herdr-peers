@@ -3855,6 +3855,12 @@ class AutopilotIO(object):
         # ordinary agent pane, watched like any other.
         self.skip_own = True
 
+    def scope_whole(self, machine):
+        """True when the scope covers every pane of `machine`: no scope at all, or
+        an entry naming the machine without a workspace. With a narrower scope a
+        checkout counts as inside it only through a pane that is."""
+        return self.scope is None or any(m == machine and ws is None for m, ws in self.scope)
+
     def sources(self):
         machines = enabled_machines()
         self.saved = dict((m['id'], {'label': m.get('label'), 'target': m.get('target')})
@@ -5329,6 +5335,11 @@ def cmd_autopilot(args):
         raise Stop(EXIT_USAGE, '--handoff needs --loop: it acts on the usage the loop\'s reports carry')
     if args.adopt and not args.loop:
         raise Stop(EXIT_USAGE, '--adopt needs --loop: it acts on the pending plans the loop\'s reports carry')
+    if args.adopt and interval > autopilot.ADOPT_MAX_INTERVAL:
+        # The evidence that a checkout has had no agent is two looks at most 15 minutes
+        # apart: with passes further apart it would never hold, and --adopt would launch
+        # nothing without saying so.
+        raise Stop(EXIT_USAGE, '--adopt needs --interval of at most %d seconds' % autopilot.ADOPT_MAX_INTERVAL)
     if interval < autopilot.MIN_INTERVAL and passes is None:
         raise Stop(EXIT_USAGE, '--interval is at least %d seconds' % autopilot.MIN_INTERVAL)
     exclude = set()

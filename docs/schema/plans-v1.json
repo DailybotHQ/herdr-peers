@@ -658,11 +658,11 @@
           "progress": {
             "type": "string",
             "pattern": "^[0-9a-f]{16}$",
-            "description": "A digest of the plan's progress state: it changes when the plan moves."
+            "description": "A digest of the plan's progress state and of its journal's size: it changes when the plan moves, also while its state file lags its journal."
           },
           "state_updated_at": {
             "type": "string",
-            "description": "When the plan's state file last changed (its modification time, UTC)."
+            "description": "When the plan last moved (UTC): the later of its journal's last event and its state's own update time, never later than those files were themselves changed; the state file's modification time when it states neither."
           },
           "tasks_done": {
             "type": [
@@ -713,11 +713,11 @@
           },
           "began": {
             "type": "boolean",
-            "description": "A task start is in its journal, or a task is past pending in its state."
+            "description": "A task start is in its journal (a status in the state file alone is not a beginning)."
           },
           "tracked": {
             "type": "boolean",
-            "description": "A file of the plan's directory is tracked by git in that repository; true as well when git could not say."
+            "description": "Git holds something of the plan's directory in that repository (asked without regard to case), or the plans directory is a submodule, or the plan's directory is not in that working tree itself; true as well when git could not say."
           },
           "panes": {
             "type": "array",
