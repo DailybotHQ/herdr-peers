@@ -9,6 +9,13 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-02
+
+The daemon sees each agent's account and usage, hands work off before a
+usage limit (`--handoff`), and sees and resumes pending plans nobody carries
+(`--adopt`). The protocol and every wire format are unchanged from 2.3.0;
+new fields are additive.
+
 ### Added
 
 - **Pending plans in the machine report.** `herdr-peers plans --json` and
@@ -1314,7 +1321,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.1...v2.2.2
 [2.2.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.0...v2.2.1
