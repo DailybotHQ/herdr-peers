@@ -108,15 +108,22 @@ assert F.read_queue(b)[1]['items'][0]['blocked_reason'] == 'not approved', 'an a
 b = repo(); d = plan(b, 'PLAN_2_next', events=()); queue(b, [item('PLAN_2_next')])
 os.makedirs(os.path.join(d, 'contracts'))
 # revision 10 sorts before revision 9 by name: the live one is the highest number
-json.dump({'plan': 'PLAN_2_next', 'revision': 10, 'contract_id': 'r10'}, open(os.path.join(d, 'contracts', 'contract.r10.json'), 'w'))
-json.dump({'plan': 'PLAN_2_next', 'revision': 9, 'contract_id': 'r9'}, open(os.path.join(d, 'contracts', 'contract.r9.json'), 'w'))
+r10 = {'plan': 'PLAN_2_next', 'revision': 10}; r10['contract_id'] = cid_of(r10)
+r9 = {'plan': 'PLAN_2_next', 'revision': 9}; r9['contract_id'] = cid_of(r9)
+json.dump(r10, open(os.path.join(d, 'contracts', 'contract.r10.json'), 'w'))
+json.dump(r9, open(os.path.join(d, 'contracts', 'contract.r9.json'), 'w'))
 digest = hashlib.sha256(b'# PLAN_2_next\n').hexdigest()
 with open(os.path.join(d, 'journal.ndjson'), 'w') as fh:
-    fh.write(json.dumps({'type': 'approval', 'contract_id': 'r9', 'plan_digest': digest}) + '\n')
+    fh.write(json.dumps({'type': 'approval', 'contract_id': r9['contract_id'], 'plan_digest': digest}) + '\n')
 assert F.read_queue(b)[1]['items'][0]['blocked_reason'] == 'not approved', 'an approval of an older revision'
 with open(os.path.join(d, 'journal.ndjson'), 'a') as fh:
-    fh.write(json.dumps({'type': 'approval', 'contract_id': 'r10', 'plan_digest': digest}) + '\n')
+    fh.write(json.dumps({'type': 'approval', 'contract_id': r10['contract_id'], 'plan_digest': digest}) + '\n')
 assert F.read_queue(b)[1]['items'][0]['ready'], 'the live revision approved'
+# a stamped id is believed only when it is the contract's own digest (the final review's A2)
+json.dump(dict(r10, title='edited in place, stamp kept'), open(os.path.join(d, 'contracts', 'contract.r10.json'), 'w'))
+assert F.read_queue(b)[1]['items'][0]['blocked_reason'] == 'not approved', 'a contract edited under its old stamp'
+json.dump(r10, open(os.path.join(d, 'contracts', 'contract.r10.json'), 'w'))
+assert F.read_queue(b)[1]['items'][0]['ready']
 # the journal is read again only when it changed (L2)
 path = os.path.join(d, 'journal.ndjson')
 key, facts = F._JOURNALS[path]

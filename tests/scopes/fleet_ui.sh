@@ -743,4 +743,300 @@ print('ok')
 PY
 assert_eq "facets in the watcher: keys, mouse, per-grouping memory, search, counts once per change" "ok" "$OUT"
 
+# --- accounts and usage: the row, the detail, Attention, an old reading, hostile values ---------
+run python3 - "$UI_SCRIPTS" <<'PY'
+import json, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import fleet_ui as ui
+
+NOW = 2_000_000_000.0
+def ts(ahead): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW + ahead))
+def acct(**kw):
+    return dict({'kind': 'claude', 'profile': '@work', 'provider': None, 'posture': 'ask', 'verdict': 'ok',
+                 'headroom_pct': 34, 'resets_at': ts(2 * 3600), 'age_s': 30}, **kw)
+def agent(pane, account='absent', state='working'):
+    row = {'pane': pane, 'kind': 'claude', 'state': state, 'cwd': '/src/app', 'repo_root': '/src/app',
+           'branch': 'main', 'title': 'Refactor the API', 'state_since': None, 'plans': []}
+    if not (isinstance(account, str) and account == 'absent'):
+        row['account'] = account
+    return row
+def fleet(*agents):
+    return {'schema': 'herdr-peers/fleet-v1', 'daemon': {}, 'machines': [
+        {'machine': 'local', 'label': 'Mac', 'agents_state': 'ok', 'plans_state': 'ok', 'plans': [],
+         'agents': list(agents)}]}
+def rows(doc, width=120, facet='all', grouping='machine'):
+    ix = ui.Index(doc)
+    return ix, [l.text() for l in ui.render_list(ui.build_view(ix, grouping, '', facet, NOW), NOW, width)]
+def row_of(lines, pane):
+    return [l for l in lines if pane in l][0]
+
+F = fleet(agent('w1:p1', acct()), agent('w1:p2', acct(verdict='low', headroom_pct=12)),
+          agent('w1:p3', acct(verdict='critical', headroom_pct=4)),
+          agent('w1:p4', acct(verdict='critical', headroom_pct=4, age_s=601)),
+          agent('w1:p5'), agent('w1:p6', None),
+          agent('w1:p7', acct(profile=None, verdict='low', headroom_pct=12)),
+          agent('w1:p8', acct(verdict=None, headroom_pct=None, resets_at=None, age_s=None)),
+          agent('w1:p9', acct(verdict='unknown', headroom_pct=None, resets_at=None)),
+          agent('w2:p1', acct(verdict='critical', headroom_pct=4, age_s=600), state='idle'),
+          agent('w2:p2', acct(profile=None, verdict='unknown', headroom_pct=None)))
+assert ui.valid_fleet(F)
+ix, lines = rows(F)
+# the compact cell, as the manual writes it
+for pane, cell in (('w1:p1', '@work 34%'), ('w1:p2', '@work LOW 12%'), ('w1:p3', '@work CRIT 4%'),
+                   ('w1:p4', '@work CRIT 4% ' + ui.OLD_MARK), ('w1:p7', 'LOW 12%'), ('w1:p8', '@work'),
+                   ('w1:p9', '@work ?'), ('w2:p2', 'usage ?')):
+    assert ix.by_key['local:' + pane].account.cell == cell, (pane, ix.by_key['local:' + pane].account.cell)
+    assert ' %s ' % cell in row_of(lines, pane), (cell, row_of(lines, pane))
+assert '@' not in row_of(lines, 'w1:p7').split('w1:p7')[1].split('app')[0], 'no profile: just the share'
+assert ui.OLD_MARK not in row_of(lines, 'w1:p3') and ui.OLD_MARK not in row_of(lines, 'w2:p1')
+for pane in ('w1:p5', 'w1:p6'):
+    assert ix.by_key['local:' + pane].account is None and '%' not in row_of(lines, pane), pane
+# the column is one width: every row's repository starts in the same cell
+starts = set(l.index('app @main') for l in lines if ' app @main' in l)
+assert len(starts) == 1, starts
+# tones: critical is bad, low warns, an old reading is dimmed whatever it says
+tone = dict((a.pane, a.account.tone) for a in ix.agents if a.account)
+assert (tone['w1:p1'], tone['w1:p2'], tone['w1:p3'], tone['w1:p4'], tone['w1:p8']) == \
+    ('normal', 'warn', 'bad', 'dim', 'dim'), tone
+
+# Attention: a fresh critical reading, whatever the agent does; an old one triggers nothing
+facet = dict((a.pane, ui.agent_facet(a)) for a in ix.agents)
+assert facet == {'w1:p1': 'active', 'w1:p2': 'active', 'w1:p3': 'attention', 'w1:p4': 'active',
+                 'w1:p5': 'active', 'w1:p6': 'active', 'w1:p7': 'active', 'w1:p8': 'active',
+                 'w1:p9': 'active', 'w2:p1': 'attention', 'w2:p2': 'active'}, facet
+assert ui.ACCOUNT_OLD_AFTER == 600, 'age 600 is fresh, 601 is old'
+for grouping in ('machine', 'repo', 'plan'):
+    shown = '\n'.join(rows(F, 120, 'attention', grouping)[1])
+    assert 'w1:p3' in shown and 'w2:p1' in shown and 'w1:p4' not in shown and 'w1:p1' not in shown, (grouping, shown)
+assert ui.facet_counts(ix, 'machine', '', NOW)['attention'] == 2
+# the search finds an agent by its profile
+only = fleet(agent('w1:p1', acct(profile='@personal')), agent('w1:p2', acct()))
+ox = ui.Index(only)
+assert [a.pane for _, a in ui.build_view(ox, 'machine', '@personal', 'all', NOW)[0].members] == ['w1:p1']
+
+# the agent view: kind, profile, provider, mode, verdict, share left, reset time, age of the reading
+def detail(pane, width=100, index=ix):
+    return '\n'.join(l.text() for l in ui.render_agent(index.by_key['local:' + pane], index, NOW, width))
+d = detail('w1:p3')
+for want in ('Account', 'Kind     claude', 'Profile  @work', "Provider the CLI's own login",
+             'Mode     asks before acting', 'Verdict  critical', 'Left     4%',
+             'Resets   2033-05-18 05:33 UTC (in 2h 00m)', 'Read     0m ago'):
+    assert want in d, (want, d)
+assert 'old' not in d
+d = detail('w1:p4')
+assert 'Verdict  critical (old reading)' in d and 'Read     10m ago — old: shown, not acted on' in d, d
+d = detail('w1:p7')
+assert 'Profile  (kept on its own machine)' in d and '@' not in d.split('Account')[1].split('Screen')[0], d
+d = detail('w1:p8')
+assert 'Usage    no reading' in d and 'Verdict' not in d, d
+d = detail('w1:p9')
+assert 'Verdict  unknown' in d and 'Left     unknown' in d and 'Resets   unknown' in d, d
+px = ui.Index(fleet(agent('w1:p1', acct(kind='codex-xai', provider='xai', posture='auto', resets_at=ts(-60)))))
+d = detail('w1:p1', index=px)
+assert 'Kind     codex-xai' in d and 'Provider xai' in d and 'Mode     autonomous' in d and '(passed)' in d, d
+assert 'Account' not in detail('w1:p5') and 'Account' not in detail('w1:p6'), 'no account: no block'
+
+# a map without `account` (an older daemon) renders exactly as before, at every width
+plain = fleet(*[agent('w1:p%d' % i) for i in range(1, 6)])
+nulls = fleet(*[agent('w1:p%d' % i, None) for i in range(1, 6)])
+for width in (60, 100, 200):
+    px = ui.Index(plain)
+    want = []
+    for a in px.agents:                # the row as 2.3.0 drew it
+        line = ui.Line().add('  ').add('  ', 'dim').add(a.mark + ' ', a.state).add(ui.pad(a.kind, 7), 'kind')
+        line.add(ui.pad(a.raw_state, 13), a.state).add(ui.pad(a.pane, 9), 'dim')
+        rest = width - 36
+        if rest > 20:
+            line.add(ui.pad('app @main', min(34, rest // 2) - 1) + ' ', 'repo')
+            line.add(ui.pad(a.label, min(22, max(1, rest // 4)) - 1) + ' ', 'dim').add(a.title, 'title')
+        want.append(ui.fit_line(line, width).text())
+    got = [l for l in rows(plain, width)[1] if 'w1:p' in l]
+    assert got == want, (width, got, want)
+    assert rows(nulls, width)[1] == rows(plain, width)[1], 'a null account draws like no account'
+    a = [l.text() for l in ui.render_agent(px.by_key['local:w1:p1'], px, NOW, width)]
+    assert not any('Account' in l for l in a)
+assert ui.account_column(ui.Index(plain).agents) == 0
+
+# hostile values: cleaned, bounded, the exact width at 60, 100 and 200 columns, and nothing raises
+evil = 'x\x1b[2J\x07‮​@pwn 漢字漢字 ' + 'y' * 300
+HOSTILE = [
+    acct(profile=evil, kind=evil, provider=evil),
+    acct(profile='@' + 'p' * 64, verdict='critical', headroom_pct=100, age_s=10 ** 9),
+    acct(verdict=evil), acct(verdict=['critical']), acct(verdict={'a': 1}), acct(posture=evil), acct(posture=['ask']),
+    acct(headroom_pct=evil), acct(headroom_pct=True), acct(headroom_pct=-5), acct(headroom_pct=1e308),
+    acct(headroom_pct=float('inf')), acct(headroom_pct=float('nan')), acct(headroom_pct=250),
+    acct(age_s=evil), acct(age_s=True), acct(age_s=-1), acct(age_s=3.5),
+    acct(verdict='critical', age_s=None),
+    acct(resets_at=evil), acct(resets_at=12), acct(resets_at='9999-99-99T99:99:99Z'),
+    acct(profile=7, kind=None, provider=[]), {}, {'profile': evil}, {'verdict': 'critical'},
+]
+doc = fleet(*[agent('w3:p%d' % i, a, 'idle') for i, a in enumerate(HOSTILE)]
+            + [agent('w4:p1', 'a string'), agent('w4:p2', [acct()]), agent('w4:p3', 7)])
+hx = ui.Index(doc)                     # the model never trusts the map, valid or not
+assert all(a.account is None for a in hx.agents if a.pane.startswith('w4'))
+for width in (60, 100, 200):
+    lines = []
+    for grouping in ('machine', 'repo', 'plan'):
+        lines += ui.render_list(ui.build_view(hx, grouping, '', 'all', NOW), NOW, width)
+    for a in hx.agents:
+        lines += ui.render_agent(a, hx, NOW, width)
+    for line in lines:
+        text = line.text()
+        assert ui.width_of(text) == width, (width, ui.width_of(text), text)
+        assert not any(ord(c) < 32 or 0x7f <= ord(c) <= 0x9f or c in '‮​' for c in text), repr(text)
+for a in hx.agents:
+    if a.account is not None:
+        assert ui.width_of(a.account.cell) <= ui.ACCOUNT_CELLS + 4 and a.account.tone in ui.STYLE_COLORS
+        assert a.account.headroom is None or 0 <= a.account.headroom <= 100
+        assert a.account.verdict in (None, 'ok', 'low', 'critical', 'unknown')
+# a verdict with no usable age is never fresh: it cannot put an agent under Attention
+crit = [a for a in hx.agents if a.account and a.account.verdict == 'critical' and a.account.age is None]
+assert crit and all(ui.agent_facet(a) == 'waiting' and a.account.old for a in crit), crit
+# a narrow terminal keeps the usage: at 60 columns the cell is whole
+assert '@work CRIT 4%' in row_of(rows(F, 60)[1], 'w1:p3')
+
+# the validator: a missing account passes, a malformed one refuses the whole map
+ok = lambda value: ui.valid_fleet(fleet(agent('w1:p1', value)))
+assert ui.valid_fleet(plain) and ok(None) and ok(acct()) and ok(acct(profile=None))
+assert ok(dict(acct(), a_later_field=1)), 'a newer daemon may add a field'
+assert ok(acct(verdict=None, headroom_pct=None, resets_at=None, age_s=None))
+for name, bad in (('a string', '@work'), ('a list', [acct()]), ('an empty object', {}),
+                  ('a control character', acct(profile='@a\x1b[31m')), ('an option-shaped profile', acct(profile='--x')),
+                  ('an over-long profile', acct(profile='@' + 'a' * 65)), ('a bad kind', acct(kind='Claude')),
+                  ('a bad provider', acct(provider='x y')), ('a bad posture', acct(posture='yolo')),
+                  ('a bad verdict', acct(verdict='red')), ('a verdict that is a list', acct(verdict=['ok'])),
+                  ('a share out of range', acct(headroom_pct=101)), ('a boolean share', acct(headroom_pct=True)),
+                  ('a share that is not a number', acct(headroom_pct=float('nan'))),
+                  ('a reset that is not a time', acct(resets_at='soon')), ('a negative age', acct(age_s=-1)),
+                  ('a fractional age', acct(age_s=1.5)), ('a verdict without an age', acct(age_s=None))):
+    assert not ok(bad), name
+
+# the budget holds with an account on every row: 1000 agents indexed, grouped and rendered
+big = {'schema': 'herdr-peers/fleet-v1', 'daemon': {}, 'machines': []}
+for mi in range(20):
+    big['machines'].append({'machine': 'm%d' % mi, 'label': 'box %d' % mi, 'agents_state': 'ok',
+                            'plans_state': 'ok', 'plans': [], 'agents': [
+        agent('w%d:p%d' % (mi, i), acct(verdict=('ok', 'low', 'critical')[i % 3], headroom_pct=i % 100,
+                                        profile='@acct%d' % (i % 5)), ('working', 'idle')[i % 2])
+        for i in range(50)]})
+assert ui.valid_fleet(big)
+t = time.perf_counter()
+bx = ui.Index(big)
+for grouping in ('plan', 'repo', 'machine'):
+    ui.render_list(ui.build_view(bx, grouping, '', 'all', NOW), NOW, 160)
+spent = time.perf_counter() - t
+assert len(bx.agents) == 1000 and spent < 0.5, spent
+print('ok')
+PY
+assert_rc "accounts: the row, the detail, Attention, old readings, hostile values and the budget hold" 0
+assert_eq "(scripted account view checks ran to their end)" "ok" "$OUT"
+
 export XDG_STATE_HOME=$UI_XDG_STATE
+
+# --- pending plans: no lead record; Active, Attention or Waiting by what their checkout does -----
+run python3 - "$UI_SCRIPTS" <<'PY'
+import json, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import fleet_ui as ui, fleet_report
+
+NOW = 2_000_000_000.0
+def ts(ago): return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(NOW - ago))
+def arow(pane, state, plans=(), repo='/src/app'):
+    return {'pane': pane, 'kind': 'claude', 'state': state, 'cwd': repo, 'repo_root': repo,
+            'branch': 'main', 'title': '', 'state_since': None, 'plans': [{'plan': p, 'role': r} for p, r in plans]}
+def prow(pid, cls='open', lead='local:w1:p1'):
+    return {'plan': pid, 'class': cls, 'lead': lead, 'epoch': 1, 'succession': [], 'lanes': [],
+            'repo_root': '/src/app', 'blocker_class': None, 'situation': None, 'tasks_done': 1,
+            'tasks_total': 3, 'current_task': None, 'detail': None, 'progress': None, 'updated_at': None,
+            'state_updated_at': ts(60)}
+def pend(pid, panes=(), began=True, moved=3600, repo='/src/left', **kw):
+    return dict({'plan': pid, 'repo_root': repo, 'class': 'open', 'blocker_class': None,
+                 'progress': '0123456789abcdef', 'state_updated_at': ts(moved), 'tasks_done': 2, 'tasks_total': 5,
+                 'current_task': {'id': 'T-3', 'title': 'Wire the parser'}, 'approved': True, 'began': began,
+                 'tracked': False, 'panes': list(panes), 'detail': None}, **kw)
+def fleet(pending, queues=()):
+    return {'schema': 'herdr-peers/fleet-v1', 'generated_at': ts(5), 'daemon': {}, 'machines': [
+        {'machine': 'local', 'label': 'Mac', 'agents_state': 'ok', 'plans_state': 'ok',
+         'agents': [arow('w1:p1', 'working', [('P_led', 'lead')]), arow('w2:p1', 'working', repo='/src/left'),
+                    arow('w2:p2', 'idle', repo='/src/left'), arow('w3:p1', 'idle', repo='/src/quiet')],
+         'plans': [prow('P_led')], 'queues': list(queues), 'pending': pending}]}
+F = fleet([pend('P_worked', ['w2:p1', 'w2:p2']), pend('P_recent', ['w3:p1'], repo='/src/quiet'),
+           pend('P_orphan', []), pend('P_old', [], moved=3 * 86400), pend('P_notbegun', ['w3:p1'], began=False,
+                                                                             repo='/src/quiet'),
+           pend('P_blocked', [], **{'class': 'blocked'})])
+assert fleet_report.valid_fleet(F)
+ix = ui.Index(F)
+by = dict((p.plan, p) for p in ix.pending)
+facet = lambda name: ui.plan_facet(by[name], NOW)
+assert facet('P_worked') == 'active', 'an agent of its checkout works'
+assert facet('P_recent') == 'attention', 'began, changed in the last 24 hours, and its one agent is idle'
+assert facet('P_orphan') == 'attention', 'began, recent, nobody in its checkout'
+assert facet('P_old') == 'waiting', 'unchanged for more than 24 hours'
+assert facet('P_notbegun') == 'waiting', 'never begun'
+assert facet('P_blocked') == 'attention'
+edge = ui.Index(fleet([pend('P_edge', [], moved=ui.STALE_PLAN_AFTER), pend('P_past', [], moved=ui.STALE_PLAN_AFTER + 1)]))
+e = dict((p.plan, p) for p in edge.pending)
+assert ui.plan_facet(e['P_edge'], NOW) == 'attention' and ui.plan_facet(e['P_past'], NOW) == 'waiting'
+assert ui.plan_facet(by['P_recent'], None) == 'waiting', 'with no clock nothing is called recent'
+# the led plan keeps its view, its key and its count
+assert ix.plan_by_key['local/P_led'].pending is False and ui.plan_facet(ix.plan_by_key['local/P_led'], NOW) == 'active'
+assert [p.plan for p in ix.plans] == ['P_led'] and ix.counts()[1] == {'open': 1, 'needs_you': 0, 'completed': 0}, \
+    'the header counts led plans, as before'
+assert not any(p.needs_you for p in ix.pending)
+counts = ui.facet_counts(ix, 'plan', '', NOW)
+assert (counts['active'], counts['attention'], counts['waiting'], counts['all']) == (2, 3, 2, 7), counts
+# the agents of the checkout are its group; a pane the map does not list is not invented
+assert [a.pane for _, a in by['P_worked'].members] == ['w2:p1', 'w2:p2']
+ghost = ui.Index(fleet([pend('P_ghost', ['w9:p9'])]))
+assert ghost.pending[0].members == []
+# rendering: the mark, the progress, the current task, the agents; exact width
+groups = ui.build_view(ix, 'plan', '', 'all', NOW)
+keys = [g.key for g in groups if g.kind == 'plan']
+assert 'local/P_worked@/src/left' in keys and 'local/P_led' in keys, keys
+for width in (60, 100, 200):
+    lines = ui.render_list(groups, NOW, width)
+    assert all(ui.width_of(l.text()) <= width for l in lines), width
+text = '\n'.join(l.text() for l in ui.render_list(groups, NOW, 140))
+assert 'PENDING' in text and 'no lead record' in text and '2/5' in text and 'Wire the parser' in text, text
+assert 'no agent on the map is in its checkout' in text and 'state changed 1h' in text, text
+focus = '\n'.join(l.text() for l in ui.render_list(ui.build_view(ix, 'plan', '', ui.FOCUS, NOW), NOW, 140))
+assert 'P_worked' in focus and 'P_orphan' in focus and 'P_old' not in focus and 'P_notbegun' not in focus
+waiting = '\n'.join(l.text() for l in ui.render_list(ui.build_view(ix, 'plan', '', 'waiting', NOW), NOW, 140))
+assert 'P_old' in waiting and 'P_notbegun' in waiting and 'P_worked' not in waiting
+detail = '\n'.join(l.text() for l in ui.render_plan(by['P_orphan'], NOW, 120))
+assert 'PENDING' in detail and 'no lead record' in detail and 'Checkout (0)' in detail and 'epoch' not in detail, detail
+assert ix.all_plans['local/P_orphan@/src/left'] is by['P_orphan'], 'a pending plan opens like any plan'
+# two repositories with a plan of the same name are two plans
+twin = ui.Index(fleet([pend('P_same', [], repo='/a'), pend('P_same', [], repo='/b')]))
+assert len(set(p.key for p in twin.pending)) == 2
+# a queued plan that is also pending is listed once, as the pending plan, with its place
+q = [{'repo_root': '/src/left', 'parallel': False, 'invalid': False, 'items': [
+    {'plan': 'P_orphan', 'state': 'queued', 'after': None, 'lead': None, 'ready': False, 'blocked_reason': 'no lead named'}]}]
+ixq = ui.Index(fleet([pend('P_orphan', [])], q))
+units = [(k, getattr(p, 'plan', None)) for f, k, p in ui._plan_units(ixq, '', NOW)]
+assert units.count(('plan', 'P_orphan')) == 1 and not [u for u in units if u[0] == 'queued'], units
+# a map without pending plans renders exactly as before
+with_none = fleet([]); without = fleet([]); del without['machines'][0]['pending']
+a = [l.text() for l in ui.render_list(ui.build_view(ui.Index(with_none), 'plan', '', 'all', NOW), NOW, 120)]
+b = [l.text() for l in ui.render_list(ui.build_view(ui.Index(without), 'plan', '', 'all', NOW), NOW, 120)]
+assert a == b and ui.Index(without).pending == []
+# hostile text in a pending plan is cleaned; a malformed entry never takes the watcher down
+evil = ui.Index(fleet([pend('P_evil', [], current_task={'id': 'T-1', 'title': 'a\x1b[2Jb‮c'}), 'nope', {'plan': 5}]))
+out = '\n'.join(l.text() for l in ui.render_list(ui.build_view(evil, 'plan', '', 'all', NOW), NOW, 120))
+assert '\x1b' not in out and '‮' not in out
+# the budget holds with pending plans: 1000 agents and 64 pending plans indexed, grouped and rendered
+big = fleet([pend('P_%03d' % n, ['w%d:p1' % (n % 50)], repo='/src/r%d' % (n % 50)) for n in range(64)])
+big['machines'][0]['agents'] = [arow('w%d:p%d' % (n % 50, n // 50 + 1), 'working' if n % 3 else 'idle',
+                                     repo='/src/r%d' % (n % 50)) for n in range(1000)]
+t = time.perf_counter()
+ix = ui.Index(big)
+lines = ui.render_list(ui.build_view(ix, 'plan', '', 'all', NOW), NOW, 160)
+ui.facet_counts(ix, 'plan', '', NOW)
+spent = time.perf_counter() - t
+assert spent < 0.5, spent
+print('ok')
+PY
+assert_rc "pending plans: marked, Active while their checkout works, Attention when begun, recent and idle, Waiting otherwise" 0
+assert_eq "(scripted pending view checks ran to their end)" "ok" "$OUT"

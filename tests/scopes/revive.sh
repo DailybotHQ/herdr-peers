@@ -223,7 +223,7 @@ assert not [t for t in prompts_to(io, 'w1:p1') if 'lead handover' in t], 'H1: ne
 io.screens['w1:p1'] = 'Claude Code\n\n❯ \n'
 step(ap)
 ask = [t for t in prompts_to(io, 'w1:p1') if 'lead handover' in t]
-assert len(ask) == 1 and 'lead handover --plan P1 --to local:w9:p1' in ask[0], io.sent
+assert len(ask) == 1 and 'lead handover local:w9:p1 --plan P1' in ask[0] and '--to' not in ask[0], io.sent
 assert io.tickets == [], 'a handover needs no ticket: it is the lead\'s own act'
 io.plans_report['plans'] = [plan(lead='local:w9:p1', epoch=2)]
 step(ap)

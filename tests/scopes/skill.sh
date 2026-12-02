@@ -85,8 +85,16 @@ if printf '%s' "$all" | grep -Eq -- '--dangerously|--yolo|--always-approve'; the
 else t_ok "no permission-bypass flag is spelled (E006)"; fi
 unpinned=$(printf '%s' "$all" | grep -Eo 'skills add [^ ]+' | grep -v '@v' || true)
 assert_eq "every skills add line is pinned to a tag (W012)" "" "$unpinned"
-if grep -rqi 'dailybot' "$SKILL_DIR"; then t_fail "no vendor (dailybot) names under skills/"; else t_ok "no vendor (dailybot) names under skills/"; fi
-if grep -rqiE 'deepworkplan|\.dwp/' "$SKILL_DIR"; then t_fail "standalone: no methodology names or .dwp/ paths"; else t_ok "standalone: no methodology names or .dwp/ paths"; fi
+# A bytecode cache is not a shipped file (it can embed the path of a checkout): left out of the greps.
+if grep -rqi --exclude-dir=__pycache__ 'dailybot' "$SKILL_DIR"; then t_fail "no vendor (dailybot) names under skills/"; else t_ok "no vendor (dailybot) names under skills/"; fi
+if grep -rqiE --exclude-dir=__pycache__ 'deepworkplan|\.dwp/' "$SKILL_DIR"; then t_fail "standalone: no methodology names or .dwp/ paths"; else t_ok "standalone: no methodology names or .dwp/ paths"; fi
+
+# No section is there twice: a `## ` heading appears once in a file.
+twice=$(cd "$SKILL_DIR" && for f in *.md templates/*.md templates/debate/*.md; do
+  [ -f "$f" ] || continue
+  grep -E '^## ' "$f" | sort | uniq -d | sed "s|^|$f: |"
+done)
+assert_eq "no \`## \` heading appears twice in one of the skill's markdown files" "" "$twice"
 
 # Relative links in the skill's markdown resolve inside the skill directory.
 broken=$(cd "$SKILL_DIR" && for f in *.md templates/*.md templates/debate/*.md; do
