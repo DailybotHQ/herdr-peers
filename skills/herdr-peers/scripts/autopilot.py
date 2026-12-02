@@ -97,7 +97,7 @@ REVIVE_TEXT = (
 HANDOVER_TEXT = (
     '[autopilot] Plan %s has not advanced after %d prompts. The developer started the autopilot '
     'with --revive: a fresh agent is ready in %s to carry it on. Run: herdr-peers lead handover '
-    '--plan %s --to %s — then stop working on this plan.')
+    '%s --plan %s — then stop working on this plan.')
 HANDED_TEXT = (
     '[autopilot] You now lead plan %s: its stalled lead handed it to you. Run `herdr-peers lead '
     'verify --plan %s`, then resume the plan from its state (the plan tool\'s resume flow) and '
@@ -1605,7 +1605,7 @@ class PlanLoop(object):
                     r['state'] = 'briefed'
                 else:
                     self.io.prompt(machine, old, HANDOVER_TEXT % (plan['plan'], MAX_PLAN_PROMPTS, new_addr,
-                                                                  plan['plan'], new_addr))
+                                                                  new_addr, plan['plan']))
                     self.ap.record('%s:%s' % (machine, old), None, Decision(
                         'prompt', 'plan_handover_asked', 'stalled'), 'nudged', plan=plan['plan'])
                     r['state'] = 'asked'
