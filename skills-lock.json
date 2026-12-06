@@ -11,11 +11,11 @@
     },
     "deepworkplan": {
       "source": "DailybotHQ/deepworkplan-skill",
-      "ref": "v8.1.0",
-      "commit": "d73ecf2eb4bc90be185aefcdd4ab777431917e7a",
+      "ref": "v8.1.2",
+      "commit": "4cce02b750d0698704f821798f305bf4fc28a746",
       "sourceType": "github",
       "skillPath": "skills/deepworkplan/SKILL.md",
-      "computedHash": "6184502d0b0dd21cd00babeffe4256e0c49a3261a516cf7bfc9559966817b2a4"
+      "computedHash": "b1e207512276af5c59bb185d2c238516dce59e9673e0cc793101a0923d1a872d"
     }
   }
 }

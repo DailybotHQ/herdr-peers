@@ -9,6 +9,24 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-06
+
+Development tooling and the recommended kit follow the wave's latest
+patches. The shipped skill and helper behave exactly as in 2.4.0; the
+protocol and every wire format are unchanged.
+
+### Changed
+
+- **Development tooling: the vendored DeepWorkPlan pack is now v8.1.2**
+  (tag commit `4cce02b`; all 194 files byte-identical to the release
+  `SHA256SUMS`, whose own sha256 is `52478339…`). Its 8.1.1 and 8.1.2
+  patches close loop-autonomy gaps in the plan tool, add a progress
+  fingerprint to the next-action step and pin ai-diff-reviewer v3.4.1 and
+  agent-skill v3.25.2. `skills-lock.json`, `AGENTS.md` and the skills catalog
+  record it.
+- **The README recommends coding-agents-kit v1.6.1** (no runtime change from
+  1.6.0; `ak ps` behaves the same).
+
 ## [2.4.1] - 2026-12-06
 
 Development tooling moves to the latest ecosystem releases. The shipped
@@ -1340,7 +1358,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...HEAD
+[2.4.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...v2.4.2
 [2.4.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.2...v2.3.0
