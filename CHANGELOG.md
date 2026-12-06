@@ -9,6 +9,15 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Changed
+
+- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.0**
+  (tag commit `4a5b17d`; every file byte-identical to the release archive,
+  which matches the release `SHA256SUMS`). `skills-lock.json`,
+  `.dwp/config.json` and the skills catalog record it; the catalog also
+  states the vendored DeepWorkPlan skill as 8.0.6, the version already
+  pinned. The shipped skill and helper are unchanged.
+
 ## [2.4.0] - 2026-12-02
 
 The daemon sees each agent's account and usage, hands work off before a
