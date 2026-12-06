@@ -9,6 +9,13 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Changed
+
+- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.2**
+  (identical to the release archive, which matches its `SHA256SUMS`; the
+  skill text changes only its version string). The shipped skill and helper
+  are unchanged.
+
 ## [2.4.2] - 2026-12-06
 
 Development tooling and the recommended kit follow the wave's latest
