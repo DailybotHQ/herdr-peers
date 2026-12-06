@@ -17,11 +17,12 @@ protocol and every wire format are unchanged.
 
 ### Changed
 
-- **Development tooling: the vendored DeepWorkPlan pack is now v8.1.2**
-  (tag commit `4cce02b`; all 194 files byte-identical to the release
-  `SHA256SUMS`, whose own sha256 is `52478339…`). Its 8.1.1 and 8.1.2
+- **Development tooling: the vendored DeepWorkPlan pack is now v8.1.3**
+  (tag commit `40f6058`; all 194 files byte-identical to the release
+  `SHA256SUMS`, whose own sha256 is `59843f87…`). Its 8.1.1–8.1.3
   patches close loop-autonomy gaps in the plan tool, add a progress
-  fingerprint to the next-action step and pin ai-diff-reviewer v3.4.1 and
+  fingerprint to the next-action step, name never-evaluated or stale
+  invariants in its `complete.needs`, and pin ai-diff-reviewer v3.4.1 and
   agent-skill v3.25.2. `skills-lock.json`, `AGENTS.md` and the skills catalog
   record it.
 - **The README recommends coding-agents-kit v1.6.1** (no runtime change from
