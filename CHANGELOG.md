@@ -9,14 +9,24 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-06
+
+Development tooling moves to the latest ecosystem releases. The shipped
+skill and helper behave exactly as in 2.4.0; the protocol and every wire
+format are unchanged.
+
 ### Changed
 
-- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.0**
-  (tag commit `4a5b17d`; every file byte-identical to the release archive,
+- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.1**
+  (tag commit `db17982`; every file byte-identical to the release archive,
   which matches the release `SHA256SUMS`). `skills-lock.json`,
-  `.dwp/config.json` and the skills catalog record it; the catalog also
-  states the vendored DeepWorkPlan skill as 8.0.6, the version already
-  pinned. The shipped skill and helper are unchanged.
+  `.dwp/config.json` and the skills catalog record it.
+- **Development tooling: the vendored DeepWorkPlan pack is now v8.1.0**
+  (tag commit `d73ecf2`; all 194 files byte-identical to the release
+  `SHA256SUMS`, whose own sha256 is `d9faaeb4…`). It brings the pack's
+  next-action step, plan status, handoff-write step and start brief, which a
+  later herdr-peers release will call. `skills-lock.json`, `AGENTS.md` and the
+  skills catalog record it. The shipped skill and helper are unchanged.
 
 ## [2.4.0] - 2026-12-02
 
@@ -1330,7 +1340,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...HEAD
+[2.4.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.2...v2.3.0
 [2.2.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.2.1...v2.2.2

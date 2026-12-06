@@ -2,12 +2,12 @@
   "addons": {
     "ai-diff-reviewer": {
       "enabled": true,
-      "version": "v3.4.0"
+      "version": "v3.4.1"
     },
     "herdr": {
       "enabled": true,
       "note": "This repository ships herdr-peers; the checkout helper is bin/herdr-peers.",
-      "version": "v2.4.0"
+      "version": "v2.4.1"
     }
   },
   "benchmark": {
