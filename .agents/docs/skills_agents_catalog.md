@@ -5,7 +5,7 @@
 | Skill | Version | Purpose |
 | --- | --- | --- |
 | `deepworkplan` | 8.1.4 | Deep Work Plans: create, execute, refine, resume, status, verify, upgrade |
-| `ai-diff-reviewer` | 3.4.3 | Local review of the branch diff (configured by `.review/extension.md`) |
+| `ai-diff-reviewer` | 3.4.4 | Local review of the branch diff (configured by `.review/extension.md`) |
 
 The product skill `skills/herdr-peers/` is what this repository ships; it is
 not installed into `.agents/`.
