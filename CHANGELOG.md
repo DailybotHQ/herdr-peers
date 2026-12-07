@@ -11,10 +11,13 @@ changes bumped the minor version).
 
 ### Changed
 
-- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.2**
-  (identical to the release archive, which matches its `SHA256SUMS`; the
-  skill text changes only its version string). The shipped skill and helper
-  are unchanged.
+- **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.3**
+  (identical to the release archive, which matches its `SHA256SUMS`; its
+  `setup` reference links the Iteration-Aware Review specification by URL
+  and the `apply-review` examples drop whitespace-only lines), and the
+  vendored DeepWorkPlan pack is now **v8.1.4** (all 194 files byte-identical
+  to the release `SHA256SUMS`; the release moves addon pins only). The
+  shipped skill and helper are unchanged.
 
 ## [2.4.2] - 2026-12-06
 
