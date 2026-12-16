@@ -95,7 +95,7 @@ The skill (the helper ships inside it, at
 ```bash
 npx --yes skills add DailybotHQ/herdr-peers@v2.4.3 --skill herdr-peers -g -y
 # put the helper on PATH, in a directory of yours that is on it:
-ln -s ~/.agents/skills/herdr-peers/scripts/herdr-peers ~/.local/bin/herdr-peers
+mkdir -p ~/.local/bin && ln -s ~/.agents/skills/herdr-peers/scripts/herdr-peers ~/.local/bin/herdr-peers
 ```
 
 Herdr's official skill, which this one depends on — pinned, or use the

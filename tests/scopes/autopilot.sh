@@ -641,6 +641,7 @@ NUDGE_SENT=$(cat "$(pfile bb22 w1:p3 | sed 's/\.out$/.last/')")
 assert_contains "with the fixed autopilot text" "$NUDGE_SENT" "[autopilot] Your turn ended with a question"
 assert_contains "the nudge grants no authority" "$NUDGE_SENT" "it approves nothing and adds no authority"
 assert_contains "the nudge leaves what needs the developer pending" "$NUDGE_SENT" "stays pending for them"
+assert_contains "the line is the authority already held, not the kind of action" "$NUDGE_SENT" "the task does not already authorize"
 assert_not_contains "the nudge never claims the developer's approval" "$NUDGE_SENT" "pre-approved"
 assert_contains "the prompt is recorded as nudged" "$(ap_records)" "nudged bb22:w1:p3 prose_question"
 : >"$FAKE_HERDR_DIR/argv.log"

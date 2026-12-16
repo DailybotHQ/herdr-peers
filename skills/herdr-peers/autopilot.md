@@ -229,7 +229,7 @@ one of those, it moves to the first row that is not.
 | Folder trust on first run | Accepts for that folder. |
 | An update prompt at start-up | Skips the update. |
 | A question queued while the agent is still working (Codex) | Opens it, then accepts. |
-| A turn that ended asking in prose | Sends one fixed prompt: continue, take the option you recommended for how to do the work, and leave pending — listed at the end — whatever needs the developer's own approval or changes anything outside the task (their shell or system settings, credentials, a publish, a push, a message to others, a deletion). The prompt says it comes from the autopilot and approves nothing: the daemon cannot know what the developer approved. |
+| A turn that ended asking in prose | Sends one fixed prompt: continue, take the option you recommended for how to do the work, and leave pending — listed at the end — whatever goes beyond the task and the authority the agent already holds (a change to the developer's shell or system settings or credentials, or a publish, push, message to others or deletion the task does not already authorize). The prompt says it comes from the autopilot and approves nothing: the daemon cannot know what the developer approved. |
 | A usage limit (the CLI's own banner; a `429` in a command's output is not one) | Leaves it; every 30 minutes accepts the option shown (if any) and asks the agent to continue its pending plan within the authority already recorded — for at most a day, never over a draft on the input line, and not with `--no-nudge`. |
 | A login, a sign-in, an API-key or device-code prompt | **Never touched.** A human signs in. |
 | Claude's bypass-permissions acknowledgement | **Never touched.** The developer accepts it once per profile. |

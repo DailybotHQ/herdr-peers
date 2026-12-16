@@ -24,9 +24,9 @@ protocol and every wire format are unchanged.
   startup file, which its host's own guard refused. The prompt now says it
   comes from the autopilot, approves nothing and adds no authority; it asks
   the agent to go on with how to do the work, and to leave pending, listed
-  at the end, whatever needs the developer's own approval or changes
-  anything outside the task (shell or system settings, credentials, a
-  publish, a push, a message to others, a deletion). The usage-limit retry
+  at the end, whatever goes beyond the task and the authority it already
+  holds (shell or system settings, credentials, or a publish, push, message
+  to others or deletion the task does not already authorize). The usage-limit retry
   continues the plan within the authority already recorded and says it adds
   none. The `autopilot` scope pins both.
 

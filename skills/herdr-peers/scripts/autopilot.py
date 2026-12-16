@@ -58,11 +58,11 @@ NUDGE_TEXT = (
     'task: for each open question about how to do the work, take the option you recommended; '
     'where you recommended none, choose the one that best fits this repository\'s guidelines '
     'and the active plan, and record the choice. This prompt comes from the autopilot, not '
-    'from the developer: it approves nothing and adds no authority. An action that needs the '
-    'developer\'s own approval, or that changes anything outside the task (their shell or '
-    'system settings, credentials, a publish, a push, a message to others, a deletion), stays '
-    'pending for them. Leave only those items pending, finish everything else, and list them '
-    'at the end.')
+    'from the developer: it approves nothing and adds no authority. An action beyond the task '
+    'and the authority you already hold (a change to their shell or system settings or their '
+    'credentials, or a publish, push, message to others or deletion the task does not already '
+    'authorize) stays pending for them. Leave only those items pending, finish everything '
+    'else, and list them at the end.')
 DENIED_TEXT = (
     '[autopilot] Your last request was declined: it offered only options the autopilot never '
     'approves (one that widens your permissions, or a refusal). Continue your task another '
