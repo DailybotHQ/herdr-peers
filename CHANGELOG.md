@@ -9,6 +9,17 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Changed
+
+- **Development tooling: the vendored DeepWorkPlan pack is now v8.1.8**
+  (all 194 files byte-identical to the release `SHA256SUMS`; since 8.1.4 it
+  binds gate evidence to the contract's declared check, never reports a v8
+  plan finished while its Final Review is owed, and pins herdr-peers
+  v2.4.3), and the **vendored AI Diff Reviewer skill is now v3.4.5**
+  (identical to the release archive, which matches its `SHA256SUMS`). The
+  upgrade command in `AGENTS.md` drops `--force`, which current skills CLIs
+  reject. The shipped skill and helper are unchanged; no release.
+
 ## [2.4.3] - 2026-12-16
 
 The autopilot's prose nudge no longer claims the developer's approval. The
