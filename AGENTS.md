@@ -59,7 +59,7 @@ The test map lives in [`docs/TESTING_GUIDE.md`](docs/TESTING_GUIDE.md).
    Secret-shaped test data says it is fake and is listed in
    `.public-hygiene-allow` with a reason. Never rewrite history; a leaked
    secret is rotated first.
-8. Upgrading a vendored skill (`npx --yes skills add <repo>@<tag> --skill <name> --force -y`) can also write copies into `agent/skills/` and symlinks into `skills/`; delete them — `skills/` ships only `herdr-peers` (the `repo` test scope checks it).
+8. Upgrading a vendored skill (`npx --yes skills add <repo>@<tag> --skill <name> -y`; current skills CLIs reject `--force`) can also write copies into `agent/skills/` and symlinks into `skills/`; delete them — `skills/` ships only `herdr-peers` (the `repo` test scope checks it).
 9. Changes land through a pull request with green CI; releases come from an
    annotated `vX.Y.Z` tag (`.github/workflows/release.yml`).
 
@@ -67,4 +67,4 @@ The test map lives in [`docs/TESTING_GUIDE.md`](docs/TESTING_GUIDE.md).
 
 Structured work runs through the installed `deepworkplan` skill (`.agents/skills/deepworkplan/`, pinned in `skills-lock.json`); the `/dwp-*` commands are thin delegators in `.agents/commands/` (`.claude` and `.cursor` are symlinks to `.agents/`). Plans live in the gitignored `.dwp/`; only the addon registry `.dwp/config.json` is tracked (`herdr` enabled — this repository ships it; `ai-diff-reviewer` enabled for the local review).
 
-DWP standard: 8.0.0 (onboarded 2026-10-08; upgraded 2026-10-09, 2026-10-11, 2026-10-12, 2026-10-13, 2026-11-16 and 2026-12-06; skill 8.1.4, vendored 2026-12-06: tag commit `7543afb`, all 194 files byte-identical to the release `SHA256SUMS`, digest `566f69c5…`; existing plans keep their recorded generation)
+DWP standard: 8.0.0 (onboarded 2026-10-08; upgraded 2026-10-09, 2026-10-11, 2026-10-12, 2026-10-13, 2026-11-16, 2026-12-06 and 2026-12-17; skill 8.1.8, vendored 2026-12-17: tag commit `eb6488e`, all 194 files byte-identical to the release `SHA256SUMS`, digest `64021234…`; existing plans keep their recorded generation)
