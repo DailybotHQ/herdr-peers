@@ -637,7 +637,12 @@ run "$HELPER" autopilot --once
 assert_eq "a stop older than autopilot is not restarted by default" "0" "$(calls agent prompt)"
 run "$HELPER" autopilot --once --catch-up
 assert_eq "with --catch-up it is told to continue" "1" "$(calls agent prompt)"
-assert_contains "with the fixed autopilot text" "$(cat "$(pfile bb22 w1:p3 | sed 's/\.out$/.last/')")" "[autopilot] The developer is away"
+NUDGE_SENT=$(cat "$(pfile bb22 w1:p3 | sed 's/\.out$/.last/')")
+assert_contains "with the fixed autopilot text" "$NUDGE_SENT" "[autopilot] Your turn ended with a question"
+assert_contains "the nudge grants no authority" "$NUDGE_SENT" "it approves nothing and adds no authority"
+assert_contains "the nudge leaves what needs the developer pending" "$NUDGE_SENT" "stays pending for them"
+assert_contains "the line is the authority already held, not the kind of action" "$NUDGE_SENT" "the task does not already authorize"
+assert_not_contains "the nudge never claims the developer's approval" "$NUDGE_SENT" "pre-approved"
 assert_contains "the prompt is recorded as nudged" "$(ap_records)" "nudged bb22:w1:p3 prose_question"
 : >"$FAKE_HERDR_DIR/argv.log"
 run "$HELPER" autopilot --once --catch-up --no-nudge
@@ -795,6 +800,10 @@ now[0] += autopilot.LIMIT_RETRY; ap.run_pass()
 assert io.sent == [('keys', 'w1:p2', ('enter',)), ('prompt', 'w1:p2', '[autopilot]')], io.sent
 ap.run_pass()
 assert len(io.sent) == 2, 'one retry per wait'
+# The nudge and the resume prompt ask an agent to go on; neither claims an approval (T65).
+for text in (autopilot.NUDGE_TEXT, autopilot.RESUME_TEXT):
+    assert 'pre-approved' not in text and 'Do not wait for the developer' not in text, text
+assert 'within the authority already recorded; this prompt adds none' in autopilot.RESUME_TEXT
 
 # An unreachable machine is skipped for a growing number of passes, never hammered.
 io, ap = fresh()

@@ -9,15 +9,41 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-16
+
+The autopilot's prose nudge no longer claims the developer's approval. The
+protocol and every wire format are unchanged.
+
+### Fixed
+
+- **The nudge grants nothing** (`docs/SECURITY.md` T65). The fixed prompt
+  sent to an agent that ended its turn asking in prose said the developer
+  "is away and has pre-approved the recommended option for every pending
+  decision" and "Do not wait for the developer again" — an approval the
+  daemon cannot know. In use it led an agent to edit the developer's shell
+  startup file, which its host's own guard refused. The prompt now says it
+  comes from the autopilot, approves nothing and adds no authority; it asks
+  the agent to go on with how to do the work, and to leave pending, listed
+  at the end, whatever goes beyond the task and the authority it already
+  holds (shell or system settings, credentials, or a publish, push, message
+  to others or deletion the task does not already authorize). The usage-limit retry
+  continues the plan within the authority already recorded and says it adds
+  none. The `autopilot` scope pins both.
+
 ### Changed
 
+- **Docs: a desktop notification through `--notify`** (`autopilot.md` §8):
+  a short script for `notify-send`, which does not read standard input, and
+  `--notify-env DBUS_SESSION_BUS_ADDRESS`, since the command's minimal
+  environment carries no session bus. The README's install step now shows
+  putting the helper on `PATH`.
 - **Development tooling: the vendored AI Diff Reviewer skill is now v3.4.4**
   (identical to the release archive, which matches its `SHA256SUMS`; since
   v3.4.2 its `setup` reference links the Iteration-Aware Review specification
   by URL and the `apply-review` examples drop whitespace-only lines), and the
   vendored DeepWorkPlan pack is now **v8.1.4** (all 194 files byte-identical
-  to the release `SHA256SUMS`; the release moves addon pins only). The
-  shipped skill and helper are unchanged.
+  to the release `SHA256SUMS`; the release moves addon pins only). Neither
+  ships with the skill.
 
 ## [2.4.2] - 2026-12-06
 
@@ -1369,7 +1395,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.3...HEAD
+[2.4.3]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...v2.4.3
 [2.4.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...v2.4.2
 [2.4.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...v2.4.1
 [2.4.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.3.0...v2.4.0
