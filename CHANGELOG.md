@@ -9,6 +9,11 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-22
+
+herdr-peers runs natively on Windows. The protocol and every wire format are
+unchanged.
+
 ### Added
 
 - **Native Windows support**, the autopilot daemon included: `start`, `stop`,
@@ -36,7 +41,7 @@ changes bumped the minor version).
   v2.4.3), and the **vendored AI Diff Reviewer skill is now v3.4.5**
   (identical to the release archive, which matches its `SHA256SUMS`). The
   upgrade command in `AGENTS.md` drops `--force`, which current skills CLIs
-  reject. The shipped skill and helper are unchanged; no release.
+  reject. The shipped skill and helper are unchanged by it.
 
 ## [2.4.3] - 2026-12-16
 
@@ -1424,7 +1429,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.3...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.3...v2.5.0
 [2.4.3]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...v2.4.3
 [2.4.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...v2.4.2
 [2.4.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.0...v2.4.1
