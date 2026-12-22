@@ -11,7 +11,7 @@ _init = subprocess.Popen.__init__
 
 def _faked(self, args, *rest, **options):
     if isinstance(args, (list, tuple)) and args and args[0] in ('herdr', 'ssh'):
-        args = [sys.executable, os.path.join(FAKES, args[0])] + list(args[1:])
+        args = [sys.executable, '-X', 'utf8', os.path.join(FAKES, args[0])] + list(args[1:])
     return _init(self, args, *rest, **options)
 
 

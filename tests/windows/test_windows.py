@@ -42,7 +42,7 @@ windows_only = unittest.skipUnless(WINDOWS, 'Windows only')
 class Portable(unittest.TestCase):
     """What a daemon on any system must accept from a Windows machine."""
 
-    REPO = 'C:\\Users\\dev\\repo'
+    REPO = 'C:\\work\\repo'
 
     def pending(self, **changes):
         item = {'plan': 'PLAN_1', 'repo_root': self.REPO, 'plan_dir': self.REPO + '\\.dwp\\plans\\PLAN_1',
@@ -71,7 +71,7 @@ class Portable(unittest.TestCase):
 
     def test_inside_path(self):
         inside = autopilot.inside_path
-        self.assertTrue(inside('c:/Users/DEV/repo/src', self.REPO))
+        self.assertTrue(inside('c:/Work/REPO/src', self.REPO))
         self.assertTrue(inside(self.REPO + '\\', self.REPO))
         self.assertFalse(inside(self.REPO + '2', self.REPO))
         self.assertTrue(inside('/r/a', '/r'))
