@@ -917,6 +917,10 @@ assert_eq "(scripted I/O ran to its end)" "ok" "$OUT"
 . "$ROOT/tests/scopes/handoff.sh"
 # shellcheck source-path=SCRIPTDIR source=pending.sh
 . "$ROOT/tests/scopes/pending.sh"
+
+# A Windows machine's report and paths, as a daemon on this system reads them
+# (the rest of that file runs on Windows only: ci.yml, job `windows`).
+check "reports and paths of a Windows machine" python3 "$ROOT/tests/windows/test_windows.py" Portable
 unset HERDR_PEERS_AUTOPILOT_CONFIRM
 
 # A failed test never leaves a background autopilot behind.

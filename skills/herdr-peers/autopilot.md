@@ -1580,3 +1580,29 @@ Every variable is optional; each default is the code's.
 | `HERDR_PEERS_UI_SERVER` | — | Set by the helper for `fleet ui` (this server's key) — never by hand. |
 | `HERDR_PEERS_BRAIN_KEY_FILE` | — | Set by the daemon in the brain's environment (its answer-key file) — never by hand. |
 
+## 17. Windows
+
+The daemon runs natively on Windows (no WSL), with the same commands. What
+differs:
+
+- **Entry point.** `herdr-peers` from Git Bash, `herdr-peers.cmd` from
+  PowerShell or cmd.exe. Python is found as `py -3`, `python3` or `python`;
+  `HERDR_PEERS_PYTHON` names another. The Microsoft Store's `python3`
+  placeholder is skipped.
+- **Stop.** `autopilot stop` sets a named event and the daemon cleans up after
+  itself. It ends when the command of the current pass ends, so `stop` may take
+  some seconds more than elsewhere (it waits up to 60). Ending the process from
+  the Task Manager skips the cleanup; the next start sweeps what it left.
+- **Private files.** Mode bits say nothing there: files are created for this
+  user, SYSTEM and Administrators only, and a file is trusted by its owner and
+  its ACL. One that others may read is refused, as `0644` is elsewhere.
+- **Launches** (`--brain`, `--revive`, `--handoff`, `--adopt`) type a POSIX
+  shell line, so Herdr's `default_shell` must be Git Bash's `bash.exe`. With
+  PowerShell or cmd.exe the launch fails and is undone.
+- **Usage-limit resets.** A banner that names a time zone is not read: Windows
+  does not name its zone the way the banners do. That agent waits for you.
+- **`fleet ui`** prints the text view: Python for Windows has no `curses`.
+
+A daemon on Linux or macOS reads the plans of a Windows machine too: once an
+agent there works in a `C:\…` directory, its report is asked for with `py -3`.
+The daemon that asks needs this version; the Windows machine needs only Python.

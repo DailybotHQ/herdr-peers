@@ -1,0 +1,3 @@
+# The scripts and the release checksums need the same bytes on every system.
+* text=auto eol=lf
+*.cmd text eol=crlf
