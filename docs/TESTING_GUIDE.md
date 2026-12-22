@@ -33,6 +33,15 @@ exits 2.
 | `live` | **Opt-in** (`HERDR_PEERS_LIVE=1`, inside a Herdr pane): read-only checks against the real server — it answers, version ≥ 0.9.1, `herdr-peers list` parses the real JSON and marks exactly one row as you, a failed ask to a missing pane records nothing. Creates, changes and closes nothing; the listing is scoped to the local server (`--scope local`), so no saved machine is contacted. Without the opt-in or a server it reports `skip - live: unavailable (…)`. The two-pane round trip is not run live (it would create panes in the human's session); the fake covers it. | the helper against real Herdr |
 | `lint` | `shellcheck` (pinned `v0.11.0` in CI) over every shell file, `bash -n`, python compilation, JSON validity. Skips honestly when `shellcheck` is not installed. | every `*.sh` (incl. `scripts/`), both helper entry points, every `*.py`, every `*.json` |
 
+## Windows
+
+`py -3 tests/windows/test_windows.py` runs on native Windows (CI job
+`windows`): private files and ACLs, locks, killing a command whole, the process
+chain, the entry points, the brain's launch and the daemon's `start`, `status`,
+`stop` and `resume` against the fake `herdr`. Its class `Portable` — a Windows
+machine's report and paths, read on any system — also runs in scope
+`autopilot`. The bash suite itself needs Linux or macOS.
+
 ## Source-to-test map
 
 When a change touches… run at least…
@@ -58,6 +67,7 @@ When a change touches… run at least…
 | `.github/workflows/ci.yml`, `release.yml` | `lint repo` locally; CI itself on push |
 | `scripts/`, `.public-hygiene-allow`, root docs, `.github/` templates | `repo lint`, and `bash scripts/check-public-hygiene.sh` |
 | a Herdr upgrade | `HERDR_PEERS_LIVE=1 bash tests/run.sh live` from a Herdr pane, then update `tests/fakes/herdr` if a shape changed |
+| `skills/herdr-peers/scripts/winport.py`, `herdr-peers.cmd`, `tests/windows/`, any `if winport` branch | `tests/windows/test_windows.py` on Windows; `autopilot lint` elsewhere |
 | anything else | the full suite |
 
 ## Posture
@@ -103,6 +113,7 @@ When a change touches… run at least…
 ## CI
 
 `.github/workflows/ci.yml` runs the full suite on `ubuntu-latest` and
-`macos-latest` for pushes to `main`, tags and pull requests. Actions are
+`macos-latest`, and the Windows suite on `windows-latest`, for pushes to
+`main`, tags and pull requests. Actions are
 pinned by commit SHA; shellcheck is downloaded at a pinned version and
 verified against its published SHA-256 before use.

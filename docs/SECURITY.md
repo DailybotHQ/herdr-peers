@@ -236,6 +236,13 @@ fresh agent for a plan with no agent left (T60–T64).
   and reads the record with `lead show`. Replies to the asks of a lead that
   handed over still go to that lead's pane (the protocol routes a reply
   only to its ask's `from=`).
+- **Windows.** SYSTEM and Administrators can read the private files, as root
+  can elsewhere, and a file owned by Administrators is taken as the user's own
+  (an elevated process of theirs creates such files). Under Git Bash the
+  process chain is completed with the ancestors the entry script names in its
+  environment, used only when that script is an ancestor by Windows' own
+  account; it guards against a stale pane id, not against a hostile process of
+  the same user. No program is run from the current directory.
 - **The local record is local.** Anyone with write access to the XDG state
   directory (or an explicit log path) can edit it; it is an audit aid, not
   tamper-proof evidence.

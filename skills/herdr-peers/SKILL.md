@@ -34,7 +34,8 @@ Upgrading from 1.x: `docs/MIGRATING.md` in the herdr-peers repository (protocol 
 
 - Run only inside a Herdr-managed pane: `test "${HERDR_ENV:-}" = 1`. If that
   fails, say you are not inside Herdr and stop.
-- `bash` and `python3` ≥ 3.9. The helper is **`scripts/herdr-peers`** in this
+- `bash` and `python3` ≥ 3.9; on native Windows, Git Bash and Python from
+  python.org (`py`), or `scripts/herdr-peers.cmd` from PowerShell. The helper is **`scripts/herdr-peers`** in this
   skill's directory; call it by that path (or `bash <skill-dir>/scripts/herdr-peers`
   if an installer dropped the executable bit), or put it on `PATH` if the
   human asks you to.

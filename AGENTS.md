@@ -15,13 +15,13 @@ herdr-peers (skill + helper script)
 | Path | What |
 | --- | --- |
 | `skills/herdr-peers/` | The installable skill: `SKILL.md`, normative `protocol.md`, `discipline.md`, `launcher.md`, `orchestra.md`, `autopilot.md`, the debate sub-skill `debate.md`, `templates/` (incl. `delegation-record.json` schema and `templates/debate/`) |
-| `skills/herdr-peers/scripts/` | The helper: `herdr-peers` (bash entry) + `herdr_peers.py` (python3 stdlib) + `debate.py` (the `debate` verb) + `autopilot.py` (the `autopilot` verb: the pure decision function, the loop and the plan loop) + `brain.py` (the brain's pure parts: pick-v2 checking, cases and closed action lists, answers) + `fleet_ui.py` (`fleet ui`: source, pure model and rendering, curses) + `fleet_report.py` (the machine report behind `plans` and `fleet`: self-contained, no import from the helper, because the plan loop sends this very file to other machines). It lives inside the skill so `npx skills add` installs it. |
+| `skills/herdr-peers/scripts/` | The helper: `herdr-peers` (bash entry) + `herdr_peers.py` (python3 stdlib) + `debate.py` (the `debate` verb) + `autopilot.py` (the `autopilot` verb: the pure decision function, the loop and the plan loop) + `brain.py` (the brain's pure parts: pick-v2 checking, cases and closed action lists, answers) + `fleet_ui.py` (`fleet ui`: source, pure model and rendering, curses) + `fleet_report.py` (the machine report behind `plans` and `fleet`: self-contained, no import from the helper, because the plan loop sends this very file to other machines) + `winport.py` (what Windows has instead of flock, mode bits, SIGTERM and `ps`; loaded only there, sent along to Windows machines) + `herdr-peers.cmd` (entry for PowerShell). It lives inside the skill so `npx skills add` installs it. |
 | `bin/herdr-peers` | Checkout shim that runs the skill's helper |
-| `tests/` | `run.sh` (sandboxed runner), `lib.sh`, `fakes/herdr`, `fakes/ssh`, `fakes/agentkit/ak`, `scopes/`, `fixtures/messages/`, `tools/` |
+| `tests/` | `run.sh` (sandboxed runner), `lib.sh`, `fakes/herdr`, `fakes/ssh`, `fakes/agentkit/ak`, `scopes/`, `fixtures/messages/`, `tools/`, `windows/` (native Windows suite) |
 | `assets/` | README logos (`logo-light.png`, `logo-dark.png`) |
 | `docs/` | `TESTING_GUIDE.md`, `SECURITY.md` (threat model) |
 | `scripts/` | `check-public-hygiene.sh` (public-hygiene check; allow-list in `.public-hygiene-allow`), `release-assets.sh` (release notes + `SHA256SUMS`) |
-| `.github/` | `workflows/ci.yml` (suite on Ubuntu + macOS, `public hygiene` job), `workflows/release.yml` (annotated tag → release), issue/PR templates, `CODEOWNERS`, `dependabot.yml` |
+| `.github/` | `workflows/ci.yml` (suite on Ubuntu + macOS, native suite on Windows, `public hygiene` job), `workflows/release.yml` (annotated tag → release), issue/PR templates, `CODEOWNERS`, `dependabot.yml` |
 | `.agents/` | Working on this repo: `agents/` (personas), `commands/` (`/dwp-*` delegators), `skills/` (vendored `deepworkplan`, `ai-diff-reviewer` — never hand-edit), `docs/` (catalogs); `.claude` and `.cursor` link here |
 | `.review/extension.md` | Severity overrides for the local AI Diff Reviewer |
 | `.dwp/config.json` | Tracked DWP addon registry (the rest of `.dwp/` is gitignored) |
@@ -38,6 +38,7 @@ scopes compare them.
 | --- | --- |
 | Full | `bash tests/run.sh` |
 | Scoped | `bash tests/run.sh <scope>` |
+| Windows (native) | `py -3 tests/windows/test_windows.py` |
 | Public hygiene | `bash scripts/check-public-hygiene.sh` |
 | Release assets (local) | `bash scripts/release-assets.sh vX.Y.Z <outdir>` |
 | DWP conformance | `bash .agents/skills/deepworkplan/verify/conformance.sh` |

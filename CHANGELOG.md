@@ -9,6 +9,24 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+### Added
+
+- **Native Windows support**, the autopilot daemon included: `start`, `stop`,
+  `status`, `logs`, `resume`, the plan loop and the brain's launch run without
+  WSL, from Git Bash or (`herdr-peers.cmd`) PowerShell. Files the daemon
+  trusts are checked by owner and ACL, `stop` lets the daemon clean up, and a
+  timed-out command is killed with everything it started. See `autopilot.md`,
+  "Windows", for what differs. Linux and macOS keep their code paths.
+- **A Windows machine's plans in the map.** A daemon on any system asks a
+  Windows machine for its report with `py -3` and accepts its `C:\…` paths;
+  before, that machine always showed `plans: unknown`.
+
+### Fixed
+
+- **One long title no longer hides a machine's plans.** A task title cut at a
+  space failed the daemon's own validation, which refused the whole report of
+  that machine (`plans: unknown`), on every system.
+
 ### Changed
 
 - **Development tooling: the vendored DeepWorkPlan pack is now v8.1.8**

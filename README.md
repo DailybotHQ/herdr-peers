@@ -117,7 +117,8 @@ bin/herdr-peers --version        # herdr-peers 2.4.3 (protocol 2)
 ```
 
 Requirements: Herdr ≥ 0.9.1, `bash`, `python3` ≥ 3.9 (standard library
-only). The official-skill pin above is for Herdr 0.9.5; for another version
+only), on Linux, macOS or native Windows (Git Bash, or `herdr-peers.cmd` from
+PowerShell; see [autopilot.md](skills/herdr-peers/autopilot.md#17-windows)). The official-skill pin above is for Herdr 0.9.5; for another version
 use `herdr --skill`.
 
 Recommended: [coding-agents-kit](https://github.com/DailybotHQ/coding-agents-kit)
