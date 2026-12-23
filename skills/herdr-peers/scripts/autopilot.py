@@ -503,11 +503,18 @@ NOT_A_BANNER = re.compile(r'^\s*(?:[⎿│┃>]|[0-9]+\s*[│|])')
 
 
 DRIVE_RE = re.compile(r'[A-Za-z]:[\\/]')
+BRAIN_HOME_RE = re.compile(r'[\\/][0-9a-f]{64}[\\/]brain-[A-Za-z0-9_]{8}[\\/]?\Z')
 
 
 def absolute_path(path):
     """True for an absolute path of any machine: `/…` or `C:\\…`."""
     return path.startswith('/') or bool(DRIVE_RE.match(path))
+
+
+def brain_home(cwd):
+    """True when `cwd` is the private home a daemon makes for its brain
+    (`<state>/<server key>/brain-XXXXXXXX`), as any machine writes it."""
+    return isinstance(cwd, str) and bool(BRAIN_HOME_RE.search(cwd))
 
 
 def inside_path(path, root):
@@ -828,6 +835,8 @@ class Autopilot(object):
                 seen.add(addr)
                 if agent.get('you') or addr in self.exclude or not agent.get('in_scope', True):
                     continue
+                if brain_home(agent.get('cwd')) and not (self.brain is not None and self.brain.is_brain(addr)):
+                    continue   # another daemon's brain: that daemon alone answers and briefs it
                 try:
                     self.visit(machine, agent, addr, first_look)
                 except Exception as exc:  # one pane never stops the loop

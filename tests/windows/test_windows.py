@@ -79,6 +79,15 @@ class Portable(unittest.TestCase):
         self.assertFalse(inside('/R/a', '/r'))
         self.assertFalse(inside('/rr', '/r'))
 
+    def test_another_daemons_brain_is_never_touched(self):
+        home = 'a1' * 32
+        for cwd in ('/s/%s/brain-5lbgma65' % home, 'C:\\s\\%s\\brain-94__m4np' % home,
+                    '/s/%s/brain-5lbgma65/' % home):
+            self.assertTrue(autopilot.brain_home(cwd), cwd)
+        for cwd in (None, 7, '/r', '/s/brain-5lbgma65', '/s/%s/brain-5lbgma65/x' % home,
+                    '/s/%s/brain-key-5lbgma65' % home, '/s/%s/brain-5lbgma65\n' % home):
+            self.assertFalse(autopilot.brain_home(cwd), cwd)
+
     def test_a_title_cut_at_a_space_stays_valid(self):
         title = 'x' * (fleet_report.TITLE_MAX - 1) + ' tail'
         cut = fleet_report.clean_text(title)
