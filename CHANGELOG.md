@@ -9,6 +9,24 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-23
+
+The protocol and every wire format are unchanged.
+
+### Fixed
+
+- **An autopilot no longer touches another autopilot's brain.** With a daemon
+  on more than one machine, each accepted the folder trust of the others'
+  brains and sent them the "continue" prompt. A brain is now answered only by
+  the daemon that launched it. Every machine that runs an autopilot needs
+  this version.
+
+### Documentation
+
+- `autopilot.md` §2, "One autopilot per machine": how to split the machines
+  with `--scope` when more than one autopilot runs, so that two of them never
+  prompt the same agent or answer the same dialog.
+
 ## [2.5.0] - 2026-12-22
 
 herdr-peers runs natively on Windows. The protocol and every wire format are
@@ -1429,7 +1447,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.1...HEAD
+[2.5.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.3...v2.5.0
 [2.4.3]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...v2.4.3
 [2.4.2]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.1...v2.4.2
