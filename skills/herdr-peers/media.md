@@ -72,8 +72,12 @@ herdr-peers wait "$id" --timeout 1500
   request the number of variants you will look at.
 - **Give it time.** Each file can take minutes; use a longer `--timeout`, or
   end your turn and let the reply arrive.
-- **A timeout is not a failure.** Look at the output paths and the peer's
-  `status` before asking again: a second ask pays for the work twice.
+- **No reply is not a failure.** The files can be there when the reply is
+  not: the turn was cut short, or a sandbox blocked it. Look at the output
+  paths and the peer's `status` before asking again: a second ask pays for the
+  work twice.
+- **A sandboxed peer needs one approval to answer.** Its sandbox blocks
+  Herdr's socket, so `herdr-peers reply` waits for its human to approve it.
 
 ## 4. Answering a media ask
 
@@ -95,7 +99,10 @@ After `herdr-peers check` said ANSWER:
    and you looked at the image. Say what you could not check: you cannot
    hear a clip.
 5. **Reply once**, with one line of JSON. Send it on stdin
-   (`herdr-peers reply <from> <id> -`) so the shell leaves its quotes alone:
+   (`herdr-peers reply <from> <id> -`) so the shell leaves its quotes alone.
+
+   If your sandbox blocks the command (*may not reach the Herdr server*),
+   request to run it outside the sandbox through your own approval flow.
 
 ```json
 {"status": "complete", "files": [{"path": "/abs/repo/assets/hero.png", "format": "png", "bytes": 184220, "sha256": "<64 hex>"}], "notes": ["1536x1024, no text in the image"]}

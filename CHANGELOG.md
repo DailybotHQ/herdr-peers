@@ -35,6 +35,11 @@ format are unchanged.
   `*-local` kinds of coding-agents-kit 1.7.0 were counted as the CLI's vendor
   (`claude-local` as Anthropic), so a panel could look less or more diverse
   than it is.
+- **A sandboxed agent is told why it cannot answer.** When its sandbox
+  blocked Herdr's socket (Codex in ask mode), `check`, `ask` and `reply` said
+  its pane did not exist. They now name the sandbox and what to do; a server
+  that does not answer in time is reported as that. Found by asking a live
+  Codex pane for an image.
 
 ### Changed
 

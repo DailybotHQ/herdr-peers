@@ -172,6 +172,19 @@ assert_eq "lanes never sends keys" "0" "$(sends_keys)"
 
 # --- stale HERDR_PANE_ID -----------------------------------------------------------
 new_world stale
+# A sandbox that blocks Herdr's socket is not a pane that is gone (seen live: Codex in ask mode).
+mkdir -p "$WORK/denied"
+cat >"$WORK/denied/herdr" <<'SH'
+#!/bin/sh
+echo 'Error: Os { code: 1, kind: PermissionDenied, message: "Operation not permitted" }' >&2
+exit 1
+SH
+chmod +x "$WORK/denied/herdr"
+run env PATH="$WORK/denied:$PATH" "$HELPER" ask --pane w1:p1 local:w1:p2 "from a sandbox"
+assert_rc "a sandboxed ask exits 6" 6
+assert_contains "and names the sandbox" "$ERR" "may not reach the Herdr server"
+assert_contains "and points at the agent's own approval flow" "$ERR" "outside the sandbox through your own approval flow"
+assert_not_contains "and does not say the pane is gone" "$ERR" "does not exist"
 run env HERDR_PANE_ID=w9:p9 "$HELPER" ask local:w1:p2 "from a stale id"
 assert_rc "an ask from a pane that does not exist is refused (exit 6)" 6
 assert_contains "the refusal names the stale id" "$ERR" "stale"
