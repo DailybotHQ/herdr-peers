@@ -8,7 +8,7 @@ TPL="$ROOT/skills/herdr-peers/templates"
 SCHEMA="$TPL/delegation-record.json"
 VALIDATE="$ROOT/tests/tools/validate_records.py"
 
-for f in grant.md ask.md reply.md notice.md delegation-record.json; do
+for f in grant.md ask.md media-ask.md reply.md notice.md delegation-record.json; do
   check "template $f exists" test -s "$TPL/$f"
 done
 for f in HUMAN_NOTE.md DEBATE_BRIEF.md RESEARCH_BRIEF.md ROUND_BRIEF.md ROUND_SYNTHESIS.md \
@@ -37,6 +37,37 @@ assert_eq "state enum covers asks, notices, lead records and autopilot" \
   "launched,completed,failed,cancelled,unroutable,sent,received,claimed,refreshed,handed_over,taken_over,released,adopted,stepped_down,rejected,appointed,verified,keyed,nudged,left,gave_up" "$states"
 roles=$(python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(",".join(s["properties"]["role"]["enum"]))' "$SCHEMA")
 assert_eq "role enum covers asks, notices, lead records and autopilot" "caller,delegate,notifier,notified,lead,autopilot" "$roles"
+
+# The media ask: its rules, and one reply contract in the template and the guide.
+media_ask=$(cat "$TPL/media-ask.md")
+for rule in "First run \`herdr-peers check --pane" "Do not overwrite an existing file" "delegate this to another agent" "Never make a substitute with code" \
+  "No download links, task ids or voice ids"; do
+  assert_contains "the media ask says: $rule" "$media_ask" "$rule"
+done
+run python3 - "$TPL/media-ask.md" "$TPL/../media.md" <<'PY'
+import json, sys
+def reply(path):
+    lines = [l for l in open(path, encoding='utf-8') if l.startswith('{"status"')]
+    assert len(lines) == 1, (path, len(lines))
+    return json.loads(lines[0])
+ask, guide = reply(sys.argv[1]), reply(sys.argv[2])
+assert list(ask) == list(guide) == ['status', 'files', 'notes'], (list(ask), list(guide))
+assert list(ask['files'][0]) == list(guide['files'][0]) == ['path', 'format', 'bytes', 'sha256']
+assert isinstance(ask['notes'], list) and isinstance(guide['notes'], list)
+text = open(sys.argv[2], encoding='utf-8').read()
+for status in ask['status'].split('|'):
+    assert '| `%s` |' % status in text, status
+assert guide['status'] in ask['status'].split('|')
+PY
+assert_rc "media.md and the media ask share one reply contract" 0
+new_world media
+awk '/^```/ { n++; next } n == 1' "$TPL/media-ask.md" >"$WORK/media-ask.txt"
+run "$HELPER" ask local:w1:p2 - <"$WORK/media-ask.txt"
+assert_rc "the media ask passes the helper's hygiene on stdin" 0
+last_prompt local w1:p2 >"$WORK/media-sent.txt"
+assert_contains "the peer receives the reply contract intact" "$(cat "$WORK/media-sent.txt")" '{"status": "complete|partial|blocked|failed"'
+run as_pane w1:p2 "$HELPER" check "$WORK/media-sent.txt"
+assert_rc "the peer's check says it may answer the media ask" 0
 
 # Drive the helper through every record-writing path in one world.
 new_world records

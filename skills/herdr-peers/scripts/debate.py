@@ -670,11 +670,13 @@ def reset_commands(kind, pane):
 
 
 # Model provider per agent kind; an agentkit kind like codex-xai runs another
-# provider's models through that CLI, so its suffix wins.
+# provider's models through that CLI, so its suffix wins. A local model server is
+# a provider of its own: claude-local is not an Anthropic model.
 PROVIDERS = {'claude': 'anthropic', 'codex': 'openai', 'grok': 'xai', 'gemini': 'google',
              'antigravity': 'google', 'cursor': 'cursor', 'opencode': 'opencode', 'pi': 'pi',
              'cline': 'cline'}
-PROVIDER_SUFFIXES = {'xai': 'xai', 'glm': 'zhipu', 'azure': 'azure-openai'}
+PROVIDER_SUFFIXES = {'xai': 'xai', 'glm': 'zhipu', 'azure': 'azure-openai',
+                     'local': 'local'}
 
 
 def provider_of(kind):

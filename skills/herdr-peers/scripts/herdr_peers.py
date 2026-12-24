@@ -43,7 +43,7 @@ else:
     import fcntl
     winport = None
 
-VERSION = '2.5.1'
+VERSION = '2.6.0'
 PROTOCOL = 2          # the highest protocol this helper speaks (metadata.protocol)
 BASE_PROTOCOL = 1     # what every message is stamped with, except a granted lead notice
 SUPPORTED_PROTOCOLS = ('1', '2')
@@ -630,6 +630,10 @@ def owns_pane(pane_pids_, pane_names, table, chain, declared):
     return bool(mine & (pane_names - NOT_AN_AGENT))
 
 
+# What the herdr CLI prints when the operating system refuses it the socket.
+SANDBOX_DENIED_RE = re.compile(r'PermissionDenied|Operation not permitted|Permission denied')
+
+
 def verify_own_pane(pane, declared=False):
     """Refuse to send from a stale pane id: the pane must exist on the local
     server and, when its foreground pids are visible from here, this process
@@ -637,6 +641,14 @@ def verify_own_pane(pane, declared=False):
     table (another PID namespace, e.g. a container) is accepted on existence
     alone. `declared` is True for a pane given with --pane."""
     rc, out, err = herdr(['pane', 'get', pane], timeout=8)
+    if rc != 0 and SANDBOX_DENIED_RE.search(err + out):
+        raise Stop(EXIT_ENV, 'this process may not reach the Herdr server (%s): the agent\'s '
+                   'sandbox blocks its socket. The pane id %s was not checked. Request to run '
+                   'this same command outside the sandbox through your own approval flow; '
+                   'nothing was sent' % (last_line(err or out), pane))
+    if rc == 124:
+        raise Stop(EXIT_HERDR, 'the local Herdr server did not answer about pane %s (%s); nothing '
+                   'was sent, try again' % (pane, last_line(err or out)))
     if rc != 0:
         raise Stop(EXIT_ENV, 'this pane\'s id %s (HERDR_PANE_ID) does not exist on the local '
                    'Herdr server; it is stale (panes are renumbered when moved or restored). '

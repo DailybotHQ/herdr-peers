@@ -254,6 +254,8 @@ echo '[{"profile":"@x1","headroom_pct":50,"verdict":"ok"}]' >"$FAKE_AK_DIR/pick-
 run env PATH="$ROOT/tests/fakes/agentkit:$PATH" "$HELPER" debate panel --seats 3 --kinds claude,codex-xai --json
 assert_eq "an agentkit provider kind counts as its provider (codex-xai is xai)" "{'anthropic': 1, 'openai': 1, 'xai': 1}" \
   "$(printf '%s' "$OUT" | jget 'd["providers"]')"
+assert_eq "local model kinds count as one local provider, not as their CLI's vendor" "local local anthropic" \
+  "$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import debate as d; print(d.provider_of("claude-local"), d.provider_of("codex-local"), d.provider_of("claude"))' "$ROOT/skills/herdr-peers/scripts")"
 assert_eq "successors are the two seats with the most known quota, most first" "local:<pane1>,local:<pane2>" \
   "$(env PATH="$ROOT/tests/fakes/agentkit:$PATH" "$HELPER" debate panel --seats 3 --json | jget '",".join(d["succession"])')"
 echo '[{"profile":"@work1","headroom_pct":50,"verdict":"ok"}]' >"$FAKE_AK_DIR/pick-claude.json"

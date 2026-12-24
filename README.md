@@ -93,7 +93,7 @@ The skill (the helper ships inside it, at
 `~/.agents/skills/herdr-peers/scripts/herdr-peers` for a global install):
 
 ```bash
-npx --yes skills add DailybotHQ/herdr-peers@v2.5.1 --skill herdr-peers -g -y
+npx --yes skills add DailybotHQ/herdr-peers@v2.6.0 --skill herdr-peers -g -y
 # put the helper on PATH, in a directory of yours that is on it:
 mkdir -p ~/.local/bin && ln -s ~/.agents/skills/herdr-peers/scripts/herdr-peers ~/.local/bin/herdr-peers
 ```
@@ -109,11 +109,11 @@ Every machine whose agents should answer needs the skill too. From a
 checkout of the tag instead, verified against the release's `SHA256SUMS`:
 
 ```bash
-git clone --branch v2.5.1 https://github.com/DailybotHQ/herdr-peers
+git clone --branch v2.6.0 https://github.com/DailybotHQ/herdr-peers
 cd herdr-peers
-curl -fsSLO https://github.com/DailybotHQ/herdr-peers/releases/download/v2.5.1/SHA256SUMS
+curl -fsSLO https://github.com/DailybotHQ/herdr-peers/releases/download/v2.6.0/SHA256SUMS
 shasum -a 256 -c SHA256SUMS      # every shipped file: OK
-bin/herdr-peers --version        # herdr-peers 2.5.1 (protocol 2)
+bin/herdr-peers --version        # herdr-peers 2.6.0 (protocol 2)
 ```
 
 Requirements: Herdr ≥ 0.9.1, `bash`, `python3` ≥ 3.9 (standard library
@@ -130,7 +130,7 @@ read each agent's account and usage from `ak ps` (1.6.0 and later); agents
 started before the kit was upgraded show no account.
 
 ```bash
-git clone --branch v1.6.1 https://github.com/DailybotHQ/coding-agents-kit
+git clone --branch v1.8.0 https://github.com/DailybotHQ/coding-agents-kit
 ./coding-agents-kit/install.sh
 ```
 
@@ -139,7 +139,7 @@ git clone --branch v1.6.1 https://github.com/DailybotHQ/coding-agents-kit
 In 60 seconds:
 
 ```bash
-npx --yes skills add DailybotHQ/herdr-peers@v2.5.1 --skill herdr-peers -g -y   # every machine
+npx --yes skills add DailybotHQ/herdr-peers@v2.6.0 --skill herdr-peers -g -y   # every machine
 herdr-peers autopilot start --loop     # the daemon, in the background, for every agent and plan
 herdr-peers fleet                      # who is where, on which plan, how far
 herdr-peers fleet ui                   # the same, live
@@ -276,6 +276,15 @@ Exit codes: `0` ok · `1` Herdr error (or an undelivered lead notice) · `2` usa
 missing `herdr` or `python3`, or a stale `HERDR_PANE_ID` · `7` not a
 protocol message, or no lead record.
 
+### Asking a peer for images or audio
+
+A Codex agent can generate images and, with its Sound plugin, audio. Any other
+agent can ask it for them: "ask the Codex pane for a hero image in
+`assets/hero.png`". The ask names the output files, the peer writes them and
+answers with their path, size and checksum, and the asker checks the files
+before using them. A peer that lacks the tool answers `blocked` instead of
+drawing a substitute. See [media.md](skills/herdr-peers/media.md).
+
 ## How it fits with DeepWorkPlan
 
 herdr-peers works on its own; with [DeepWorkPlan](https://deepworkplan.com)
@@ -368,7 +377,8 @@ in a public issue.
 | [docs/MIGRATING.md](docs/MIGRATING.md) | Upgrading from 1.x to 2.0.0: protocol 2, a mixed fleet, what to restart, turning on appointment and the brain |
 | [skills/herdr-peers/discipline.md](skills/herdr-peers/discipline.md) | How agents ask, wait, answer and clean up |
 | [skills/herdr-peers/launcher.md](skills/herdr-peers/launcher.md) | Launching a delegate in a new pane, or several agents at once with `ak` |
-| [skills/herdr-peers/templates/](skills/herdr-peers/templates/) | Grant, ask, reply and notice templates; the delegation-record JSON schema |
+| [skills/herdr-peers/media.md](skills/herdr-peers/media.md) | Asking a peer for images or audio, and answering such an ask |
+| [skills/herdr-peers/templates/](skills/herdr-peers/templates/) | Grant, ask, media ask, reply and notice templates; the delegation-record JSON schema |
 | [docs/schema/lanes-v1.json](docs/schema/lanes-v1.json) | The `lanes --json` contract (`herdr-peers/lanes-v1`) |
 | [docs/schema/lead-v1.json](docs/schema/lead-v1.json), [lead-v2.json](docs/schema/lead-v2.json) | The lead record contracts (`lead-v2` adds the appointment grant) |
 | [docs/SECURITY.md](docs/SECURITY.md) | Threat model and accepted residual risks |

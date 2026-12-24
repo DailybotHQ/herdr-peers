@@ -75,6 +75,14 @@ for purpose in Decide Research Stress-test Verify Generate; do
 done
 assert_contains "the description triggers on research by several agents" "$desc" "research by several agents"
 
+assert_contains "links the media guide" "$body" "[media.md](media.md)"
+assert_contains "the description triggers on images or audio from a peer" "$desc" "have a peer make images or audio"
+media=$(cat "$SKILL_DIR/media.md")
+assert_contains "the media guide works without coding-agents-kit" "$media" "**coding-agents-kit is optional.**"
+assert_contains "the media guide treats the reply as a claim" "$media" "The reply is a **claim**"
+assert_contains "the media guide says a path is not a transfer" "$media" "**A path is not a transfer.**"
+assert_contains "the media guide keeps links and ids out of replies" "$media" "Never put a signed or temporary download link, a task or job id, or a voice"
+
 # Marketplace rules over every shipped skill file.
 all=$(cat "$SKILL_DIR"/*.md "$SKILL_DIR"/templates/* "$SKILL_DIR"/templates/debate/* "$SKILL_DIR"/scripts/* 2>/dev/null)
 if printf '%s' "$all" | grep -Eq '(curl|wget)[^|]*\|[[:space:]]*(sudo[[:space:]]+)?(ba|z|da)?sh\b'; then
