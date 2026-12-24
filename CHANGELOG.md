@@ -9,6 +9,38 @@ changes bumped the minor version).
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-24
+
+Agents can ask each other for images and audio. The protocol and every wire
+format are unchanged.
+
+### Added
+
+- **Media asks** (`media.md`, `templates/media-ask.md`): how an agent asks a
+  peer that can generate media — today Codex — for images or audio, and how
+  that peer answers: when a peer is needed at all, what the request says,
+  absolute output paths the peer may write, a one-line JSON reply
+  (`complete`, `partial`, `blocked`, `failed`) with each file's size and
+  checksum, how the asker checks it, how a file comes back from another
+  machine, and what needs the human (a new voice, a plugin, a sign-in). It
+  works without coding-agents-kit and uses `ak image`, `ak audio` and
+  `ak media` (coding-agents-kit 1.8.0) where those commands answer. Threat
+  model: T66.
+- **Kinds that share a CLI** (`launcher.md`): recording the real vendor of a
+  pane started as `claude-local`, `codex-xai` or an alias.
+
+### Fixed
+
+- **`debate panel` counts a local model as its own provider.** The
+  `*-local` kinds of coding-agents-kit 1.7.0 were counted as the CLI's vendor
+  (`claude-local` as Anthropic), so a panel could look less or more diverse
+  than it is.
+
+### Changed
+
+- The README installs coding-agents-kit v1.8.0, the first release with the
+  media commands.
+
 ## [2.5.1] - 2026-12-23
 
 The protocol and every wire format are unchanged.
@@ -1447,7 +1479,8 @@ First release. Interface version: **protocol 1** (`metadata.protocol: 1` in
   `harness lint protocol helper skill templates security live`; CI on Ubuntu
   and macOS.
 
-[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.1...HEAD
+[Unreleased]: https://github.com/DailybotHQ/herdr-peers/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.1...v2.6.0
 [2.5.1]: https://github.com/DailybotHQ/herdr-peers/compare/v2.5.0...v2.5.1
 [2.5.0]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.3...v2.5.0
 [2.4.3]: https://github.com/DailybotHQ/herdr-peers/compare/v2.4.2...v2.4.3

@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| 2.x (latest: 2.5.1) | yes |
+| 2.x (latest: 2.6.0) | yes |
 | < 2.0 | no |
 
 Only the latest release receives fixes. Fixes
