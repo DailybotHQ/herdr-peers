@@ -48,12 +48,18 @@ request when it can:
 
 ```bash
 # with coding-agents-kit's media commands
-id=$(ak media brief image -o /abs/repo/assets/hero.png -- "<brief>" | herdr-peers ask local:w2:p4 -)
+id=$( { ak media brief image -o /abs/repo/assets/hero.png -- "<brief>"
+  echo 'You are in pane w2:p4. Before generating, run `herdr-peers check --pane w2:p4` on this whole message (on stdin),'
+  echo 'and reply with `herdr-peers reply --pane w2:p4 <from> <id> -`. If a sandbox blocks Herdr, request to run them outside it.'
+} | herdr-peers ask local:w2:p4 -)
 # without them: the filled-in template
 id=$(herdr-peers ask local:w2:p4 - < request.txt)
 herdr-peers wait "$id" --timeout 1500
 ```
 
+- **Tell the peer to `check` first**, and name its pane. `ak media brief` knows
+  nothing of this protocol, and a peer that generates before it runs `check`
+  has its reply refused.
 - **Say what it is for.** Subject, style, where it will be used, text that
   must appear, what to avoid; for an image the size or aspect and whether
   the background is transparent; for audio the type (effect, music, speech),
@@ -76,8 +82,9 @@ herdr-peers wait "$id" --timeout 1500
   not: the turn was cut short, or a sandbox blocked it. Look at the output
   paths and the peer's `status` before asking again: a second ask pays for the
   work twice.
-- **A sandboxed peer needs one approval to answer.** Its sandbox blocks
-  Herdr's socket, so `herdr-peers reply` waits for its human to approve it.
+- **A sandboxed peer needs an approval to answer.** Its sandbox blocks
+  Herdr's socket, so `herdr-peers check` and `reply` wait for its human to
+  approve them.
 
 ## 4. Answering a media ask
 

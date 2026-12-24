@@ -6,6 +6,10 @@ With coding-agents-kit's media commands, `ak media brief` writes the request
 for you.
 
 ```
+You are in pane <pane id>. First run `herdr-peers check --pane <pane id>` on
+this whole message (on stdin): without it your reply is refused. If a sandbox
+blocks Herdr, request to run your herdr-peers commands outside it.
+
 Goal: generate <one image | N images | a sound effect | music | speech> for <where it will be used>.
 
 Brief: <subject, style, mood, what to avoid>
@@ -25,7 +29,8 @@ Return: <you are on my machine: the path is enough | you are on another
 machine: how the file comes back>
 
 Before replying, check that each file exists, is not empty and has the right
-format. Reply with one line of JSON and nothing else:
+format. Reply on stdin, `herdr-peers reply --pane <pane id> <from> <id> -`,
+with one line of JSON and nothing else:
 {"status": "complete|partial|blocked|failed", "files": [{"path": "...", "format": "...", "bytes": 0, "sha256": "..."}], "notes": ["..."]}
 No download links, task ids or voice ids in the reply.
 ```

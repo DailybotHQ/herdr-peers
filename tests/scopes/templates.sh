@@ -40,7 +40,7 @@ assert_eq "role enum covers asks, notices, lead records and autopilot" "caller,d
 
 # The media ask: its rules, and one reply contract in the template and the guide.
 media_ask=$(cat "$TPL/media-ask.md")
-for rule in "Do not overwrite an existing file" "delegate this to another agent" "Never make a substitute with code" \
+for rule in "First run \`herdr-peers check --pane" "Do not overwrite an existing file" "delegate this to another agent" "Never make a substitute with code" \
   "No download links, task ids or voice ids"; do
   assert_contains "the media ask says: $rule" "$media_ask" "$rule"
 done
