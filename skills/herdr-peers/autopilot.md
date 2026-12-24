@@ -103,6 +103,20 @@ command; `status` showed its options while it ran. herdr-peers installs no
 login item or system service on purpose: autopilot needs a Herdr pane's
 environment, and only a human starts it.
 
+#### One autopilot per machine
+
+The lock allows one autopilot per Herdr server; it knows nothing of a daemon
+on another machine. Two daemons that watch the same agent may both prompt it,
+or both answer the same dialog. When you run more than one, give every machine
+to exactly one of them:
+
+```bash
+herdr-peers autopilot start --loop --scope local                # on each machine that runs its own
+herdr-peers autopilot start --loop --scope local,<machine_id>   # and one takes a machine without
+```
+
+A daemon's map then shows only the machines in its scope.
+
 #### Coming back by itself: `--resume`
 
 ```bash
@@ -185,7 +199,7 @@ server, in either mode: a second one is refused (exit `4`). It stops on
 | `--dry-run` | Decide and record what it would do; send no key and no prompt. Use it first on a new setup. |
 | `--once`, `--passes N` | One pass, or N passes, then exit. |
 | `--exclude <machine>:<pane>` | A pane it never touches (repeatable). Use it for a pane you are working in by hand. |
-| `--scope …` | The same allow-list as every verb (`local`, `<machine>`, `<machine>:<workspace>`); default: every enabled machine. `HERDR_PEERS_SCOPE` applies too. |
+| `--scope …` | The same allow-list as every verb (`local`, `<machine>`, `<machine>:<workspace>`); default: every enabled machine. `HERDR_PEERS_SCOPE` applies too. With an autopilot on more than one machine, give each its own machines ([§2](#one-autopilot-per-machine)). |
 | `--no-nudge` | Never prompt an agent: not one that stopped by asking in prose, not one at its usage limit. Menus are still accepted. |
 | `--loop` | Also keep every open plan running to its end, on every enabled machine ([§5](#5-the-plan-loop---loop)). Without it nothing in §5 happens. |
 | `--appoint` | With `--loop`, **only on your word**: when a plan whose lead record carries your appointment grant (`lead claim --allow-appointment`) has lost its lead and every successor for 15 minutes (`HERDR_PEERS_AUTOPILOT_APPOINT_GRACE`) with no progress, ask its first live lane to take the lead (`lead takeover --as-lane`, which checks again). A lead at its usage limit counts only after the screen pass gave up on it. At most two appointments per plan; events `plan_appointment_prompted` and `plan_appointed` reach `--notify` ([protocol.md](protocol.md) §12). |
@@ -258,6 +272,9 @@ selected; otherwise it is left alone.
   that screen and records it. A ticking timer on the screen does not count
   as movement.
 - Touch its own pane, an excluded pane, or a machine outside the scope.
+- Touch the brain of another machine's autopilot (known by its private home in
+  that daemon's state directory): no key, no prompt, not even a read. That
+  daemon answers it.
 - Read, store or print screen text. The record holds the screen class, the
   option number and the keys.
 - Send `esc` to a working agent: it would interrupt the turn. `esc` goes only

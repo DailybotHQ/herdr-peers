@@ -231,6 +231,36 @@ step(ap)
 assert len([t for p, t in io.sent if p == 'w9:p1']) == 1, 'the brain is never nudged in prose'
 io.screens['w9:p1'] = ''
 
+# The brain of another daemon (another machine's, or one left behind here) belongs to that
+# daemon: no key, no prompt, not even a read. The same screens in any other directory are answered,
+# and the daemon's own brain, in such a directory too, still gets past its folder trust.
+trust = open(os.path.join(os.path.dirname(sys.argv[2]), 'agy__blocked__folder_trust.screen')).read()
+HOME = '/s/' + 'a1' * 32 + '/brain-5lbgma65'
+def watched(cwd, own=False, **kw):
+    io, ap = fresh(**kw)
+    keyed, reads = [], []
+    io.sources = lambda: ['local', 'far']
+    io.keys = lambda m, p, k: keyed.append((m, p)) or io.screens.update({p: ''}) or True
+    read = io.read
+    io.read = lambda m, p: reads.append((m, p)) or read(m, p)
+    pane, where = ('w9:p1', 'local') if own else ('w5:p1', 'far')
+    ap.run_pass()
+    io.screens[pane] = trust
+    io.rows[where] = [dict(row(pane, 'blocked', 2), cwd=cwd)]
+    step(ap)
+    io.rows[where] = [dict(row(pane, 'working', 3), cwd=cwd)]
+    step(ap)
+    io.screens[pane] = prose
+    io.rows[where] = [dict(row(pane, 'done', 4), cwd=cwd)]
+    step(ap)
+    return keyed, [t for p, t in io.sent if p == pane], [r for r in reads if r == (where, pane)]
+keyed, sent, reads = watched('/r')
+assert keyed == [('far', 'w5:p1')] and sent == [autopilot.NUDGE_TEXT], (keyed, sent)
+assert watched(HOME) == ([], [], []), watched(HOME)
+assert watched(HOME, catch_up=True) == ([], [], [])
+keyed, sent, reads = watched(HOME, own=True)
+assert keyed == [('local', 'w9:p1')] and sent == [B.BRIEF], (keyed, sent)
+
 # A stalled plan is put to the brain; nudge_once_more gives exactly one more prompt.
 io.rows['local'] = [row('w9:p1', 'idle', 2), row('w1:p2')]
 io.reports['local'] = ('ok', {'plans': [plan()], 'agents': []})
